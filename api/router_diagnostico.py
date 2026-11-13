@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import tempfile
 from pathlib import Path
@@ -23,6 +24,7 @@ from predictor import predictor
 from service_security import require_ai_operation
 
 router_diag = APIRouter(prefix='/ia', tags=['diagnostico'])
+logger = logging.getLogger(__name__)
 
 _client: AsyncOpenAI | None = None
 _MODEL              = os.getenv('OPENAI_MODEL', 'gpt-4o')
@@ -50,7 +52,10 @@ def _extraer_laboratorio(ruta_archivo, especie, usa_ocr):
 def _parse_lab(raw: dict) -> Optional[LaboratorioResult]:
     try:
         return LaboratorioResult.model_validate(raw)
-    except Exception:
+    except Exception as exc:
+        campos = exc.errors(include_input=False, include_url=False) if hasattr(exc, 'errors') else None
+        logger.warning('Resultado de laboratorio descartado por formato invalido (%s): %s',
+                       type(exc).__name__, campos)
         return None
 
 
@@ -147,7 +152,7 @@ async def generar_diagnostico(
 
     if radios:
         all_preds: List[dict] = []
-        for f in radios:
+        for orden, f in enumerate(radios, start=1):
             ext = Path(f.filename).suffix.lower()
             if ext not in RADIO_EXTS:
                 raise HTTPException(400, f'Formato de radiografía no soportado: "{ext}".')
@@ -160,7 +165,8 @@ async def generar_diagnostico(
                 pred = await inferir(predictor.predict, raw, f.filename)
                 all_preds.append(pred)
             except Exception:
-                pass
+                logger.exception('Radiografia %d de %d (%s) descartada: fallo la prediccion',
+                                 orden, len(radios), ext)
 
         if all_preds:
             radio_result = _combinar_predicciones(all_preds)
@@ -180,7 +186,7 @@ async def generar_diagnostico(
     # ── Hemogramas (múltiples) ───────────────────────────────────────────────
     lab_results: List[LaboratorioResult] = []
 
-    for f in labs:
+    for orden, f in enumerate(labs, start=1):
         ext = Path(f.filename).suffix.lower()
         if ext not in LAB_EXTS:
             raise HTTPException(400, f'Formato de hemograma no soportado: "{ext}".')
@@ -197,12 +203,16 @@ async def generar_diagnostico(
                 resultado = await leer_con_ocr(_extraer_laboratorio, tmp_path, especie, True)
             else:
                 resultado = await leer_sin_ocr(_extraer_laboratorio, tmp_path, especie, False)
-            if 'error' not in resultado:
+            if 'error' in resultado:
+                logger.warning('Hemograma %d de %d (%s) descartado: %s',
+                               orden, len(labs), ext, resultado['error'])
+            else:
                 parsed = _parse_lab(resultado)
                 if parsed:
                     lab_results.append(parsed)
         except Exception:
-            pass
+            logger.exception('Hemograma %d de %d (%s) descartado: fallo la extraccion',
+                             orden, len(labs), ext)
         finally:
             Path(tmp_path).unlink(missing_ok=True)
 
