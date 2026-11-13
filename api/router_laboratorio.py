@@ -1,7 +1,9 @@
 import tempfile
 from pathlib import Path
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from archivos_subidos import leer_archivo
 from ejecucion_bloqueante import leer_con_ocr, leer_sin_ocr
+from lector_ocr import obtener_lector
 from laboratorio import extraer_laboratorio, IMAGE_EXTENSIONS
 from service_security import require_ai_operation
 
@@ -9,21 +11,8 @@ router_lab = APIRouter(prefix='/ia', tags=['laboratorio'])
 
 ALLOWED_EXTENSIONS = {'.pdf'} | IMAGE_EXTENSIONS
 
-_ocr_reader = None
-
-
-def _get_ocr_reader():
-    global _ocr_reader
-    if _ocr_reader is None:
-        import easyocr
-        print('[laboratorio] Inicializando EasyOCR...')
-        _ocr_reader = easyocr.Reader(['es', 'en'], gpu=False)
-        print('[laboratorio] EasyOCR listo.')
-    return _ocr_reader
-
-
 def _extraer(ruta_archivo, especie, usa_ocr):
-    reader = _get_ocr_reader() if usa_ocr else None
+    reader = obtener_lector() if usa_ocr else None
     return extraer_laboratorio(ruta_archivo, especie=especie, reader=reader)
 
 
@@ -40,7 +29,7 @@ async def analizar_laboratorio(
             detail=f'Formato no soportado: "{ext}". Acepta: PDF, JPG, PNG, BMP, TIFF.',
         )
 
-    data = await archivo.read()
+    data = await leer_archivo(archivo)
     if not data:
         raise HTTPException(status_code=400, detail='El archivo está vacío.')
 

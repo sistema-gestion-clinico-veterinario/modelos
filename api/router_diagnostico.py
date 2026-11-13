@@ -15,28 +15,21 @@ from diagnostico import (
     RADIO_EXTS,
     build_messages,
 )
+from archivos_subidos import TAMANO_MAXIMO_BYTES, leer_archivo
 from ejecucion_bloqueante import inferir, leer_con_ocr, leer_sin_ocr
 from laboratorio import IMAGE_EXTENSIONS, extraer_laboratorio
+from lector_ocr import obtener_lector
 from predictor import predictor
 from service_security import require_ai_operation
 
 router_diag = APIRouter(prefix='/ia', tags=['diagnostico'])
 
 _client: AsyncOpenAI | None = None
-_ocr_reader = None
 _MODEL              = os.getenv('OPENAI_MODEL', 'gpt-4o')
 _MAX_TOKENS         = int(os.getenv('OPENAI_MAX_TOKENS', '4096'))
 _MAX_CONTINUACIONES = 3
 
 LAB_EXTS = {'.pdf'} | IMAGE_EXTENSIONS
-
-
-def _get_ocr_reader():
-    global _ocr_reader
-    if _ocr_reader is None:
-        import easyocr
-        _ocr_reader = easyocr.Reader(['es', 'en'], gpu=False, verbose=False)
-    return _ocr_reader
 
 
 def _get_client() -> AsyncOpenAI:
@@ -50,7 +43,7 @@ def _get_client() -> AsyncOpenAI:
 
 
 def _extraer_laboratorio(ruta_archivo, especie, usa_ocr):
-    reader = _get_ocr_reader() if usa_ocr else None
+    reader = obtener_lector() if usa_ocr else None
     return extraer_laboratorio(ruta_archivo, especie=especie, reader=reader)
 
 
@@ -146,6 +139,7 @@ async def generar_diagnostico(
     labs   = [f for f in archivo_hemograma   if f and f.filename]
 
     # ── Radiografías (múltiples) — solo predicciones DenseNet, sin enviar imagen al LLM ──
+    presupuesto = TAMANO_MAXIMO_BYTES
     radio_result: Optional[RadiografiResult] = None
     dicom_metadata: Optional[dict] = None
     image_quality: Optional[dict] = None
@@ -157,7 +151,8 @@ async def generar_diagnostico(
             ext = Path(f.filename).suffix.lower()
             if ext not in RADIO_EXTS:
                 raise HTTPException(400, f'Formato de radiografía no soportado: "{ext}".')
-            raw = await f.read()
+            raw = await leer_archivo(f, presupuesto)
+            presupuesto -= len(raw)
             if not raw:
                 continue
             n_radiografias += 1
@@ -189,7 +184,8 @@ async def generar_diagnostico(
         ext = Path(f.filename).suffix.lower()
         if ext not in LAB_EXTS:
             raise HTTPException(400, f'Formato de hemograma no soportado: "{ext}".')
-        raw = await f.read()
+        raw = await leer_archivo(f, presupuesto)
+        presupuesto -= len(raw)
         if not raw:
             continue
 

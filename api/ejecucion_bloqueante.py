@@ -1,22 +1,23 @@
-import threading
+import asyncio
+import functools
+from concurrent.futures import ThreadPoolExecutor
 
 from fastapi.concurrency import run_in_threadpool
 
-_cerrojo_inferencia = threading.Lock()
-_cerrojo_ocr = threading.Lock()
+_ejecutor_ia = ThreadPoolExecutor(max_workers=1, thread_name_prefix='ia')
 
 
-def _con_cerrojo(cerrojo, funcion, args, kwargs):
-    with cerrojo:
-        return funcion(*args, **kwargs)
+async def _en_el_hilo_de_ia(funcion, args, kwargs):
+    bucle = asyncio.get_running_loop()
+    return await bucle.run_in_executor(_ejecutor_ia, functools.partial(funcion, *args, **kwargs))
 
 
 async def inferir(funcion, *args, **kwargs):
-    return await run_in_threadpool(_con_cerrojo, _cerrojo_inferencia, funcion, args, kwargs)
+    return await _en_el_hilo_de_ia(funcion, args, kwargs)
 
 
 async def leer_con_ocr(funcion, *args, **kwargs):
-    return await run_in_threadpool(_con_cerrojo, _cerrojo_ocr, funcion, args, kwargs)
+    return await _en_el_hilo_de_ia(funcion, args, kwargs)
 
 
 async def leer_sin_ocr(funcion, *args, **kwargs):
