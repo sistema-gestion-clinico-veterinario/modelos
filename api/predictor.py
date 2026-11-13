@@ -3,7 +3,7 @@ import torch
 import torch.nn as nn
 from torchvision import models
 from config import CLASSES, NUM_CLASSES, DROPOUT, THRESHOLDS, CKPT_PATH, TRANSFORM
-from preprocessing import prepare, extract_dicom_metadata, check_image_quality
+from preprocessing import prepare_with_quality, extract_dicom_metadata
 
 
 class ModelPredictor:
@@ -27,7 +27,7 @@ class ModelPredictor:
             raise RuntimeError('Modelo no cargado. Llama a load() primero.')
 
         t0 = time.time()
-        img, file_type = prepare(file_bytes, filename)
+        img, file_type, image_quality = prepare_with_quality(file_bytes, filename)
         tensor = TRANSFORM(img).unsqueeze(0).to(self.device)
 
         with torch.no_grad():
@@ -57,7 +57,7 @@ class ModelPredictor:
         if file_type == 'dicom':
             result['dicom_metadata'] = extract_dicom_metadata(file_bytes)
         else:
-            result['image_quality'] = check_image_quality(file_bytes)
+            result['image_quality'] = image_quality
         return result
 
 

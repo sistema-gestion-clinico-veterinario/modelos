@@ -39,22 +39,28 @@ def load_dicom(data: bytes) -> Image.Image:
     return Image.merge('RGB', [gray, gray, gray])
 
 
-def load_image(data: bytes) -> Image.Image:
-    gray = (
-        Image.open(BytesIO(data))
-        .convert('L')
-        .resize((IMG_SIZE, IMG_SIZE), Image.LANCZOS)
-    )
+def decode_image(data: bytes) -> Image.Image:
+    imagen = Image.open(BytesIO(data))
+    imagen.load()
+    return imagen
+
+
+def _to_model_input(imagen: Image.Image) -> Image.Image:
+    gray = imagen.convert('L').resize((IMG_SIZE, IMG_SIZE), Image.LANCZOS)
     return Image.merge('RGB', [gray, gray, gray])
 
 
-def check_image_quality(data: bytes) -> dict:
+def load_image(data: bytes) -> Image.Image:
+    return _to_model_input(decode_image(data))
+
+
+def analyze_quality(imagen: Image.Image) -> dict:
     """
     Analiza si una imagen PNG/JPG tiene características de radiografía.
     Retorna un dict con flags y el motivo si no parece radiografía.
     """
     try:
-        img = Image.open(BytesIO(data)).convert('RGB').resize((256, 256), Image.LANCZOS)
+        img = imagen.convert('RGB').resize((256, 256), Image.LANCZOS)
         arr = np.array(img, dtype=np.float32)
 
         r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
@@ -88,10 +94,24 @@ def check_image_quality(data: bytes) -> dict:
         return {'parece_radiografia': True, 'issues': []}
 
 
+def check_image_quality(data: bytes) -> dict:
+    try:
+        return analyze_quality(decode_image(data))
+    except Exception:
+        return {'parece_radiografia': True, 'issues': []}
+
+
 def prepare(data: bytes, filename: str) -> tuple[Image.Image, str]:
     if is_dicom(data, filename):
         return load_dicom(data), 'dicom'
     return load_image(data), 'image'
+
+
+def prepare_with_quality(data: bytes, filename: str) -> tuple[Image.Image, str, dict | None]:
+    if is_dicom(data, filename):
+        return load_dicom(data), 'dicom', None
+    imagen = decode_image(data)
+    return _to_model_input(imagen), 'image', analyze_quality(imagen)
 
 
 def extract_dicom_metadata(data: bytes) -> dict:
