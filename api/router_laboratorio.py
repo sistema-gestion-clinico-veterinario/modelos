@@ -1,6 +1,7 @@
 import tempfile
 from pathlib import Path
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from ejecucion_bloqueante import leer_con_ocr, leer_sin_ocr
 from laboratorio import extraer_laboratorio, IMAGE_EXTENSIONS
 from service_security import require_ai_operation
 
@@ -21,6 +22,11 @@ def _get_ocr_reader():
     return _ocr_reader
 
 
+def _extraer(ruta_archivo, especie, usa_ocr):
+    reader = _get_ocr_reader() if usa_ocr else None
+    return extraer_laboratorio(ruta_archivo, especie=especie, reader=reader)
+
+
 @router_lab.post('/laboratorio')
 async def analizar_laboratorio(
     archivo: UploadFile = File(...),
@@ -38,14 +44,15 @@ async def analizar_laboratorio(
     if not data:
         raise HTTPException(status_code=400, detail='El archivo está vacío.')
 
-    reader = _get_ocr_reader() if ext in IMAGE_EXTENSIONS else None
-
     with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
         tmp.write(data)
         tmp_path = tmp.name
 
     try:
-        resultado = extraer_laboratorio(tmp_path, especie=especie, reader=reader)
+        if ext in IMAGE_EXTENSIONS:
+            resultado = await leer_con_ocr(_extraer, tmp_path, especie, True)
+        else:
+            resultado = await leer_sin_ocr(_extraer, tmp_path, especie, False)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     finally:

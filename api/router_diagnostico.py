@@ -15,6 +15,7 @@ from diagnostico import (
     RADIO_EXTS,
     build_messages,
 )
+from ejecucion_bloqueante import inferir, leer_con_ocr, leer_sin_ocr
 from laboratorio import IMAGE_EXTENSIONS, extraer_laboratorio
 from predictor import predictor
 from service_security import require_ai_operation
@@ -46,6 +47,11 @@ def _get_client() -> AsyncOpenAI:
             raise RuntimeError('OPENAI_API_KEY no está configurada.')
         _client = AsyncOpenAI(api_key=api_key)
     return _client
+
+
+def _extraer_laboratorio(ruta_archivo, especie, usa_ocr):
+    reader = _get_ocr_reader() if usa_ocr else None
+    return extraer_laboratorio(ruta_archivo, especie=especie, reader=reader)
 
 
 def _parse_lab(raw: dict) -> Optional[LaboratorioResult]:
@@ -156,7 +162,7 @@ async def generar_diagnostico(
                 continue
             n_radiografias += 1
             try:
-                pred = predictor.predict(raw, f.filename)
+                pred = await inferir(predictor.predict, raw, f.filename)
                 all_preds.append(pred)
             except Exception:
                 pass
@@ -191,8 +197,10 @@ async def generar_diagnostico(
             tmp.write(raw)
             tmp_path = tmp.name
         try:
-            reader = _get_ocr_reader() if ext in IMAGE_EXTENSIONS else None
-            resultado = extraer_laboratorio(tmp_path, especie=especie, reader=reader)
+            if ext in IMAGE_EXTENSIONS:
+                resultado = await leer_con_ocr(_extraer_laboratorio, tmp_path, especie, True)
+            else:
+                resultado = await leer_sin_ocr(_extraer_laboratorio, tmp_path, especie, False)
             if 'error' not in resultado:
                 parsed = _parse_lab(resultado)
                 if parsed:
