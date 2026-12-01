@@ -1,6 +1,8 @@
 from pathlib import Path
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from archivos_subidos import leer_archivo
 from config import ALLOWED_EXTENSIONS, CLASSES, THRESHOLDS
+from ejecucion_bloqueante import inferir
 from predictor import predictor
 from service_security import require_ai_operation
 
@@ -40,11 +42,11 @@ async def predict_radiografia(
             detail=f'Formato no soportado: {ext}. Usa DICOM (.dcm), PNG o JPG.'
         )
 
-    data = await file.read()
+    data = await leer_archivo(file)
     if not data:
         raise HTTPException(status_code=400, detail='El archivo está vacío.')
 
     try:
-        return predictor.predict(data, file.filename or 'upload')
+        return await inferir(predictor.predict, data, file.filename or 'upload')
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
