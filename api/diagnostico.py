@@ -18,16 +18,16 @@ CLASES_ES: Dict[str, str] = {
 SYSTEM_PROMPT = (
     'Eres un asistente de redacción clínica veterinaria basado en inteligencia artificial. '
     'Tu función es generar una síntesis clínica complementaria para el médico veterinario responsable. '
-    'NO analizas imágenes directamente ni emites diagnósticos definitivos. '
+    'Puedes contrastar visualmente las radiografías adjuntas, pero no emites diagnósticos definitivos. '
     'Trabajas exclusivamente con: (1) las predicciones estructuradas de un modelo CNN '
     '(DenseNet-121 entrenado en radiología veterinaria), (2) los datos clínicos ingresados '
-    'por el veterinario, y (3) los resultados de laboratorio cuando estén disponibles. '
+    'por el veterinario, (3) los resultados de laboratorio cuando estén disponibles y '
+    '(4) las radiografías adjuntas para una segunda lectura visual asistida. '
     'Toda síntesis que generes debe dejar claro que es un instrumento de apoyo a la '
     'interpretación clínica y que requiere validación del médico veterinario responsable. '
     'REGLAS DE REDACCIÓN — debes cumplirlas siempre:\n'
-    '1. INICIA con un encabezado del paciente usando exactamente los datos recibidos: '
-    'nombre, especie, edad, sexo y peso. '
-    'Ejemplo: "**Paciente:** BRAKO | Perro | Macho | 6 años 9 meses | 12.5 kg"\n'
+    '1. INICIA con "## Datos del paciente" y presenta nombre, especie, edad, sexo y peso '
+    'en una lista breve, una línea por dato. No uses barras verticales ni una sola línea compacta.\n'
     '2. El resultado técnico del modelo radiográfico se presenta en un panel independiente. '
     'En la síntesis narrativa NO repitas puntuaciones, porcentajes ni umbrales. Cuando una categoría '
     'supere su umbral, escribe únicamente que obtuvo respaldo automatizado en el clasificador; '
@@ -49,7 +49,13 @@ SYSTEM_PROMPT = (
     'Diferencia siempre los datos clínicos registrados, los valores de laboratorio y las categorías '
     'automatizadas del clasificador.\n'
     '8. Responde siempre en español. No inventes datos ausentes en la información. '
-    'Si la información es insuficiente, indícalo explícitamente.'
+    'Si la información es insuficiente, indícalo explícitamente.\n'
+    '9. En la revisión visual describe sólo signos que realmente puedas apreciar. Para patrón '
+    'alveolar valora aumento de opacidad de tejido blando, broncogramas aéreos, distribución lobar '
+    'y signo de silueta. Para cardiomegalia valora tamaño y forma de la silueta cardiaca, elevación '
+    'traqueal y ocupación torácica, aclarando que no puedes calcular VHS sin una proyección y escala '
+    'adecuadas. Si la imagen no respalda la categoría priorizada por el clasificador, dilo de forma '
+    'explícita. No diagnostiques cardiomiopatía dilatada a partir de una radiografía.'
 )
 
 
@@ -148,6 +154,7 @@ class DiagnosticoRequest(BaseModel):
     n_radiografias: int = 0
     radiografia: Optional[RadiografiResult] = None
     radiografias_detalle: List[Dict[str, Any]] = []
+    radiografias_imagenes: List[Dict[str, str]] = []
     laboratorio: Optional[List[LaboratorioResult]] = None
     dicom_metadata: Optional[Dict[str, Any]] = None
     image_quality: Optional[Dict[str, Any]] = None
@@ -414,42 +421,50 @@ def build_prompt(req: DiagnosticoRequest) -> Tuple[str, str]:
             'Redacta una síntesis clínica complementaria con la siguiente estructura:\n'
             f'1. {CRONOLOGIA}\n'
             '2. **Categorías automatizadas para revisión** — basándote ÚNICAMENTE en los resultados '
-            'estructurados proporcionados (no analices ninguna imagen directamente). '
+            'estructurados proporcionados. '
             'Si el análisis no reporta categorías sobre su umbral, indica únicamente que no hubo '
             'respaldo automatizado para patrón alveolar, patrón bronquial, efusión pleural o '
             'cardiomegalia. No declares normales otras estructuras ni descartes enfermedades que '
             'el clasificador no evalúa. Si una categoría supera su umbral, indica que obtuvo respaldo '
             'automatizado y que debe corroborarse en la imagen original; no la presentes como un '
             'hallazgo observado ni inventes localización, extensión o gravedad.\n'
-            '3. **Limitaciones del estudio** — número de proyecciones disponibles, '
+            '3. **Contraste visual asistido** — para cada placa, indica qué signos visuales concretos '
+            'apoyan o contradicen las categorías automatizadas. Si prioriza patrón alveolar, revisa '
+            'opacidad pulmonar, broncogramas aéreos, distribución y signo de silueta. Revisa también '
+            'la silueta cardiaca y declara expresamente cualquier desacuerdo con el clasificador.\n'
+            '4. **Limitaciones del estudio** — número de proyecciones disponibles, '
             'región anatómica evaluada y otras consideraciones clínicas relevantes.\n'
-            '4. **Correlación clínica para valorar** — relación prudente con los signos registrados, '
+            '5. **Correlación clínica para valorar** — relación prudente con los signos registrados, '
             'sin convertir el puntaje del clasificador en probabilidad de enfermedad.\n'
-            '5. **Estudios complementarios sugeridos** (proyecciones adicionales, laboratorio)\n'
-            '6. **Recomendaciones orientativas** (a validar por el veterinario)\n'
-            f'7. {AVISO}'
+            '6. **Estudios complementarios sugeridos** (proyecciones adicionales, laboratorio)\n'
+            '7. **Recomendaciones orientativas** (a validar por el veterinario)\n'
+            f'8. {AVISO}'
         ),
         'HC_Hemograma_Radiografia': (
             'Redacta una síntesis clínica complementaria integrada con la siguiente estructura:\n'
             f'1. {CRONOLOGIA}\n'
             '2. **Categorías automatizadas para revisión** — basándote ÚNICAMENTE en los resultados '
-            'estructurados proporcionados (no analices ninguna imagen directamente). '
+            'estructurados proporcionados. '
             'Si no se reportan categorías sobre su umbral, indica únicamente que no hubo respaldo '
             'automatizado para las cuatro categorías patológicas evaluadas. No declares normales '
             'otras estructuras ni descartes enfermedades fuera del alcance del clasificador. '
             'Si una categoría supera su umbral, indica que obtuvo respaldo automatizado y que debe '
             'corroborarse en la imagen original; no la presentes como un hallazgo observado ni '
             'inventes localización, extensión o gravedad.\n'
-            '3. **Interpretación de laboratorio** — cada parámetro alterado con valor exacto '
+            '3. **Contraste visual asistido** — para cada placa, indica qué signos visuales concretos '
+            'apoyan o contradicen las categorías automatizadas. Si prioriza patrón alveolar, revisa '
+            'opacidad pulmonar, broncogramas aéreos, distribución y signo de silueta. Revisa también '
+            'la silueta cardiaca y declara expresamente cualquier desacuerdo con el clasificador.\n'
+            '4. **Interpretación de laboratorio** — cada parámetro alterado con valor exacto '
             'y rango de referencia; significado clínico para este perfil.\n'
-            '4. **Correlación clínica integrada** — relaciona categorías automatizadas, laboratorio '
+            '5. **Correlación clínica integrada** — relaciona categorías automatizadas, laboratorio '
             'e historia clínica sin afirmar que exista una lesión no corroborada.\n'
-            '5. **Aspectos clínicos para valorar** — posibilidades sustentadas en los datos reales, '
+            '6. **Aspectos clínicos para valorar** — posibilidades sustentadas en los datos reales, '
             'sin ordenarlas como probabilidades de enfermedad ni afirmar diagnósticos.\n'
-            '6. **Estudios complementarios sugeridos** (si aplica)\n'
-            '7. **Recomendaciones orientativas** (medicación, seguimiento, monitoreo)\n'
-            '8. **Limitaciones del estudio**\n'
-            f'9. {AVISO}'
+            '7. **Estudios complementarios sugeridos** (si aplica)\n'
+            '8. **Recomendaciones orientativas** (medicación, seguimiento, monitoreo)\n'
+            '9. **Limitaciones del estudio**\n'
+            f'10. {AVISO}'
         ),
     }
     p.append(tareas[escenario])
@@ -460,7 +475,29 @@ def build_prompt(req: DiagnosticoRequest) -> Tuple[str, str]:
 def build_messages(req: DiagnosticoRequest) -> Tuple[str, list]:
     """Devuelve (escenario, messages list para OpenAI)."""
     escenario, text = build_prompt(req)
+    contenido: list[dict] = [{'type': 'text', 'text': text}]
+    imagenes = req.radiografias_imagenes[:6]
+    if imagenes:
+        contenido.append({
+            'type': 'text',
+            'text': (
+                '\n## REVISIÓN VISUAL ASISTIDA\n'
+                'Contrasta cada imagen adjunta con las categorías automatizadas. Explica qué signos '
+                'visuales concretos apoyan o contradicen cada categoría sobre umbral. Separa con '
+                'claridad la salida del clasificador de tu observación visual y señala cualquier '
+                'desacuerdo. No inventes proyección, localización, mediciones ni gravedad.'
+            ),
+        })
+        for index, imagen in enumerate(imagenes, start=1):
+            contenido.append({
+                'type': 'text',
+                'text': f"Radiografía {index}: {imagen.get('filename', 'archivo sin nombre')}",
+            })
+            contenido.append({
+                'type': 'image_url',
+                'image_url': {'url': imagen['data_url'], 'detail': 'high'},
+            })
     return escenario, [
         {'role': 'system', 'content': SYSTEM_PROMPT},
-        {'role': 'user',   'content': text},
+        {'role': 'user', 'content': contenido},
     ]

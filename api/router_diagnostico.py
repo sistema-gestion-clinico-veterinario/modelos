@@ -243,6 +243,10 @@ async def _diagnostico_stream(
             'predictions': pred.get('predictions', {}),
             'diagnoses': pred.get('diagnoses', []),
         } for pred in all_preds],
+        radiografias_imagenes=[{
+            'filename': pred.get('filename') or 'radiografia',
+            'data_url': pred.get('original_data_url'),
+        } for pred in all_preds if pred.get('original_data_url')],
         laboratorio=lab_results if lab_results else None,
         dicom_metadata=dicom_metadata,
         image_quality=image_quality,
