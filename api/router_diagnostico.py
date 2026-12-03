@@ -70,11 +70,38 @@ def _combinar_predicciones(all_preds: List[dict]) -> RadiografiResult:
     return RadiografiResult(diagnoses=diagnoses, predictions=combined)
 
 
+def _parse_contextos(raw: Optional[str]) -> dict[str, list[dict]]:
+    if not raw:
+        return {'archivo_radiografia': [], 'archivo_hemograma': []}
+    try:
+        items = json.loads(raw)
+        if not isinstance(items, list):
+            raise ValueError('Se esperaba una lista')
+        result = {'archivo_radiografia': [], 'archivo_hemograma': []}
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            field = item.get('field')
+            if field in result:
+                result[field].append(item)
+        return result
+    except (TypeError, ValueError, json.JSONDecodeError):
+        logger.warning('Se ignoró contexto de archivos con formato inválido')
+        return {'archivo_radiografia': [], 'archivo_hemograma': []}
+
+
+def _unpack_source(source: tuple) -> tuple[str, str, bytes, dict]:
+    if len(source) >= 4:
+        filename, ext, raw, context = source[:4]
+        return filename, ext, raw, context or {}
+    filename, ext, raw = source
+    return filename, ext, raw, {}
+
+
 async def _sse_stream(
     messages: list,
     escenario: str,
     image_quality: Optional[dict] = None,
-    model_result: Optional[dict] = None,
 ) -> AsyncGenerator[str, None]:
     client = _get_client()
 
@@ -85,9 +112,6 @@ async def _sse_stream(
             'issues': image_quality.get('issues', []),
         }
     yield f"data: {json.dumps(meta)}\n\n"
-    if model_result:
-        yield f"data: {json.dumps({'type': 'model_result', **model_result})}\n\n"
-
     current_messages = list(messages)
     continuaciones   = 0
 
@@ -133,23 +157,30 @@ async def _diagnostico_stream(
     edad: Optional[str],
     sexo: Optional[str],
     peso: Optional[str],
-    radios: List[tuple[str, str, bytes]],
-    labs: List[tuple[str, str, bytes]],
+    radios: List[tuple],
+    labs: List[tuple],
 ) -> AsyncGenerator[str, None]:
     """Procesa archivos después del primer evento para mantener viva la conexión."""
     yield f"data: {json.dumps({'type': 'status', 'stage': 'procesando_radiografias'})}\n\n"
 
     all_preds: List[dict] = []
     errores_radio: List[dict] = []
-    for orden, (filename, ext, raw) in enumerate(radios, start=1):
+    for orden, source in enumerate(radios, start=1):
+        filename, ext, raw, context = _unpack_source(source)
         try:
             pred = await inferir(predictor.predict, raw, filename)
             pred['filename'] = filename
+            pred['source_context'] = context
+            pred['analysis_id'] = f"{context.get('consulta_id', 'sin-consulta')}:{context.get('archivo_id', orden)}"
             all_preds.append(pred)
         except Exception:
             logger.exception('Radiografia %d de %d (%s) descartada: fallo la prediccion',
                              orden, len(radios), ext)
-            errores_radio.append({'filename': filename, 'message': 'No se pudo procesar esta radiografía.'})
+            errores_radio.append({
+                'filename': filename,
+                'source_context': context,
+                'message': 'No se pudo procesar esta radiografía.',
+            })
 
     radio_result: Optional[RadiografiResult] = None
     dicom_metadata: Optional[dict] = None
@@ -165,10 +196,15 @@ async def _diagnostico_stream(
             'summary': radio_result.model_dump(),
             'errors': errores_radio,
         }
+        # La evidencia técnica no debe depender del OCR ni de OpenAI. Se envía
+        # en cuanto terminan las radiografías para que permanezca visible aunque
+        # una etapa posterior sea lenta o falle.
+        yield f"data: {json.dumps({'type': 'model_result', **model_result})}\n\n"
 
     yield f"data: {json.dumps({'type': 'status', 'stage': 'procesando_laboratorio'})}\n\n"
     lab_results: List[LaboratorioResult] = []
-    for orden, (_filename, ext, raw) in enumerate(labs, start=1):
+    for orden, source in enumerate(labs, start=1):
+        _filename, ext, raw, _context = _unpack_source(source)
         with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
             tmp.write(raw)
             tmp_path = tmp.name
@@ -183,6 +219,8 @@ async def _diagnostico_stream(
             else:
                 parsed = _parse_lab(resultado)
                 if parsed:
+                    parsed.filename = _filename
+                    parsed.source_context = _context
                     lab_results.append(parsed)
         except Exception:
             logger.exception('Hemograma %d de %d (%s) descartado: fallo la extraccion',
@@ -199,13 +237,19 @@ async def _diagnostico_stream(
         peso=peso,
         n_radiografias=len(radios),
         radiografia=radio_result,
+        radiografias_detalle=[{
+            'filename': pred.get('filename'),
+            'source_context': pred.get('source_context'),
+            'predictions': pred.get('predictions', {}),
+            'diagnoses': pred.get('diagnoses', []),
+        } for pred in all_preds],
         laboratorio=lab_results if lab_results else None,
         dicom_metadata=dicom_metadata,
         image_quality=image_quality,
     )
     escenario, messages = build_messages(req)
     yield f"data: {json.dumps({'type': 'status', 'stage': 'redactando_informe'})}\n\n"
-    async for event in _sse_stream(messages, escenario, image_quality, model_result):
+    async for event in _sse_stream(messages, escenario, image_quality):
         yield event
 
 
@@ -217,6 +261,7 @@ async def generar_diagnostico(
     edad: Optional[str]          = Form(None),
     sexo: Optional[str]          = Form(None),
     peso: Optional[str]          = Form(None),
+    contexto_archivos: Optional[str] = Form(None),
     archivo_radiografia: List[UploadFile] = File(default=[]),
     archivo_hemograma:   List[UploadFile] = File(default=[]),
     _claims: dict = Depends(require_ai_operation('diagnostico')),
@@ -231,9 +276,10 @@ async def generar_diagnostico(
 
     # Leer los archivos es rápido; la inferencia y el OCR se realizan dentro del stream.
     presupuesto = TAMANO_MAXIMO_BYTES
-    radios: List[tuple[str, str, bytes]] = []
-    labs: List[tuple[str, str, bytes]] = []
-    for f in radio_files:
+    contextos = _parse_contextos(contexto_archivos)
+    radios: List[tuple[str, str, bytes, dict]] = []
+    labs: List[tuple[str, str, bytes, dict]] = []
+    for index, f in enumerate(radio_files):
         filename = f.filename or 'radiografia'
         ext = Path(filename).suffix.lower()
         if ext not in RADIO_EXTS:
@@ -241,9 +287,10 @@ async def generar_diagnostico(
         raw = await leer_archivo(f, presupuesto)
         presupuesto -= len(raw)
         if raw:
-            radios.append((filename, ext, raw))
+            context = contextos['archivo_radiografia'][index] if index < len(contextos['archivo_radiografia']) else {}
+            radios.append((filename, ext, raw, context))
 
-    for f in lab_files:
+    for index, f in enumerate(lab_files):
         filename = f.filename or 'laboratorio'
         ext = Path(filename).suffix.lower()
         if ext not in LAB_EXTS:
@@ -251,7 +298,8 @@ async def generar_diagnostico(
         raw = await leer_archivo(f, presupuesto)
         presupuesto -= len(raw)
         if raw:
-            labs.append((filename, ext, raw))
+            context = contextos['archivo_hemograma'][index] if index < len(contextos['archivo_hemograma']) else {}
+            labs.append((filename, ext, raw, context))
 
     return StreamingResponse(
         _diagnostico_stream(

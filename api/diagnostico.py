@@ -133,6 +133,8 @@ class LaboratorioResult(BaseModel):
     serologia: Optional[SeroSec] = None
     alertas: List[str] = []
     comentarios_clinicos: List[str] = []
+    filename: Optional[str] = None
+    source_context: Optional[Dict[str, Any]] = None
 
 
 class DiagnosticoRequest(BaseModel):
@@ -145,6 +147,7 @@ class DiagnosticoRequest(BaseModel):
     peso: Optional[str] = None
     n_radiografias: int = 0
     radiografia: Optional[RadiografiResult] = None
+    radiografias_detalle: List[Dict[str, Any]] = []
     laboratorio: Optional[List[LaboratorioResult]] = None
     dicom_metadata: Optional[Dict[str, Any]] = None
     image_quality: Optional[Dict[str, Any]] = None
@@ -253,6 +256,20 @@ def build_prompt(req: DiagnosticoRequest) -> Tuple[str, str]:
         p.append('*Modelo: DenseNet-121 entrenado en radiología veterinaria torácica. '
                  'Las predicciones son probabilísticas y no constituyen diagnóstico definitivo.*\n')
 
+        if req.radiografias_detalle:
+            p.append('**Placas y atenciones de origen:**')
+            for index, detalle in enumerate(req.radiografias_detalle, start=1):
+                contexto = detalle.get('source_context') or {}
+                fecha = contexto.get('consulta_fecha') or 'fecha no informada'
+                motivo = contexto.get('consulta_motivo') or 'motivo no informado'
+                descripcion = contexto.get('descripcion')
+                archivo = detalle.get('filename') or f'Radiografía {index}'
+                linea = f'  - {archivo} — atención {fecha}; motivo: {motivo}'
+                if descripcion:
+                    linea += f'; descripción del archivo: {descripcion}'
+                p.append(linea)
+            p.append('')
+
         if req.dicom_metadata:
             proy = req.dicom_metadata.get('view_position')
             mod  = req.dicom_metadata.get('modality')
@@ -280,38 +297,17 @@ def build_prompt(req: DiagnosticoRequest) -> Tuple[str, str]:
                 f'y que el médico veterinario debe verificar el archivo antes de interpretar '
                 f'estos hallazgos.*\n'
             )
-        elif radio and radio.predictions:
-            max_prob = max((v.get('probability', 0) for v in radio.predictions.values()), default=0)
-            if max_prob < 0.20:
-                p.append(
-                    '*Nota para la redacción: las probabilidades del análisis son muy bajas '
-                    f'en todas las categorías (máximo: {max_prob:.0%}), lo que puede indicar '
-                    'que la imagen no corresponde a una radiografía torácica válida o que la '
-                    'calidad técnica es insuficiente. Menciona esta limitación en el reporte '
-                    'e indica que el médico veterinario debe verificar el archivo.*\n'
-                )
-
         positivos = [d for d in radio.diagnoses if d != 'no_finding'] if radio else []
         if positivos:
-            p.append('**Hallazgos con probabilidad sobre umbral diagnóstico:**')
+            p.append('**Categorías cuyo puntaje supera su umbral específico:**')
             for d in positivos:
                 nombre = CLASES_ES.get(d, d)
                 info   = radio.predictions.get(d, {})
                 prob   = info.get('probability', 0)
                 thr    = info.get('threshold', 0.5)
-                p.append(f'  - {nombre}: {prob:.0%} de probabilidad (umbral: {thr:.0%})')
+                p.append(f'  - {nombre}: puntaje {prob:.0%} (umbral específico: {thr:.0%})')
         else:
             p.append('**Resultado CNN:** Sin hallazgos patológicos sobre umbral diagnóstico')
-
-        liminares = [
-            (cls, data) for cls, data in (radio.predictions.items() if radio else [])
-            if cls not in (radio.diagnoses if radio else []) and cls != 'no_finding'
-            and data.get('probability', 0) >= 0.25
-        ]
-        if liminares:
-            p.append('**Hallazgos limítrofes (por debajo del umbral, requieren valoración clínica):**')
-            for cls, data in liminares:
-                p.append(f'  - {CLASES_ES.get(cls, cls)}: {data["probability"]:.0%}')
 
         p.append('\n**Limitaciones del modelo CNN:**')
         p.append('  - Entrenado para radiografía torácica; aplicación en otras regiones reduce precisión')
@@ -328,7 +324,12 @@ def build_prompt(req: DiagnosticoRequest) -> Tuple[str, str]:
 
         for idx, lab in enumerate(labs):
             if total > 1:
-                p.append(f'### Hemograma {idx + 1}\n')
+                contexto = lab.source_context or {}
+                fecha = contexto.get('consulta_fecha')
+                origen = f' — atención {fecha}' if fecha else ''
+                p.append(f'### Hemograma {idx + 1}{origen}\n')
+            if lab.filename:
+                p.append(f'*Archivo: {lab.filename}*\n')
 
             if lab.alertas:
                 p.append('**Alertas:**')
