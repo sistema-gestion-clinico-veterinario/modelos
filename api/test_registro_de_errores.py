@@ -24,6 +24,35 @@ async def diagnosticar(radiografias=(), hemogramas=()):
 
 class RadiografiasTest(unittest.IsolatedAsyncioTestCase):
 
+    def test_concordancia_resume_coincidencias_y_diferencias_entre_proyecciones(self):
+        predicciones = [
+            {'predictions': {
+                'cardiomegaly': {'label': 'Cardiomegalia', 'probability': 0.82,
+                                 'threshold': 0.77, 'positive': True},
+                'alveolar_pattern': {'label': 'Patrón alveolar', 'probability': 0.60,
+                                     'threshold': 0.56, 'positive': True},
+            }},
+            {'predictions': {
+                'cardiomegaly': {'label': 'Cardiomegalia', 'probability': 0.79,
+                                 'threshold': 0.77, 'positive': True},
+                'alveolar_pattern': {'label': 'Patrón alveolar', 'probability': 0.40,
+                                     'threshold': 0.56, 'positive': False},
+            }},
+        ]
+
+        resultado = router_diagnostico._concordancia_proyecciones(predicciones)
+
+        self.assertEqual(2, resultado['total_radiographs'])
+        self.assertEqual('concordant', resultado['overall_status'])
+        cardiomegalia = next(item for item in resultado['classes']
+                             if item['class_name'] == 'cardiomegaly')
+        alveolar = next(item for item in resultado['classes']
+                        if item['class_name'] == 'alveolar_pattern')
+        self.assertEqual('concordant', cardiomegalia['status'])
+        self.assertEqual(2, cardiomegalia['positive_count'])
+        self.assertEqual('partial', alveolar['status'])
+        self.assertEqual(0.50, alveolar['mean_probability'])
+
     async def test_el_primer_evento_se_envia_antes_de_la_inferencia(self):
         flujo = router_diagnostico._diagnostico_stream(
             'tos persistente desde hace una semana', 'Perro', None, None, None, None,

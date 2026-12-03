@@ -62,21 +62,33 @@ class ModelPredictor:
 
     @staticmethod
     def _explanation_indices(probabilities: np.ndarray) -> list[int]:
-        pathological = range(max(0, len(CLASSES) - 1))
+        pathological = list(range(max(0, len(CLASSES) - 1)))
         positives = [
             i for i in pathological
             if float(probabilities[i]) >= THRESHOLDS.get(CLASSES[i], 0.5)
         ]
-        if positives:
-            return sorted(
-                positives,
-                key=lambda i: float(probabilities[i]) - THRESHOLDS.get(CLASSES[i], 0.5),
-                reverse=True,
-            )
+        ranked_pathological = sorted(
+            pathological,
+            key=lambda i: float(probabilities[i]) - THRESHOLDS.get(CLASSES[i], 0.5),
+            reverse=True,
+        )
+        selected = sorted(
+            positives,
+            key=lambda i: float(probabilities[i]) - THRESHOLDS.get(CLASSES[i], 0.5),
+            reverse=True,
+        )[:3]
         no_finding = CLASSES.index('no_finding') if 'no_finding' in CLASSES else None
-        if no_finding is not None and float(probabilities[no_finding]) >= THRESHOLDS.get('no_finding', 0.5):
-            return [no_finding]
-        return [max(pathological, key=lambda i: float(probabilities[i]))]
+        if not selected and no_finding is not None \
+                and float(probabilities[no_finding]) >= THRESHOLDS.get('no_finding', 0.5):
+            selected.append(no_finding)
+        for index in ranked_pathological:
+            if len(selected) >= 3:
+                break
+            if index not in selected:
+                selected.append(index)
+        if selected:
+            return selected
+        return []
 
     @staticmethod
     def _normalizar_cam(cam: torch.Tensor) -> torch.Tensor:
@@ -198,10 +210,18 @@ class ModelPredictor:
                     f"{focus['zone']} y el mapa resalta {highlighted_area:.1f}% de la imagen procesada. "
                     'El mapa explica la decisión del clasificador; no delimita una lesión ni confirma un diagnóstico.'
                 )
+            elif explanation_class == 'no_finding' and data['positive']:
+                narrative = (
+                    f"{data['label']} alcanzó {data['probability'] * 100:.1f}% frente a su umbral de "
+                    f"{data['threshold'] * 100:.1f}%. Este resultado solo se refiere a las categorías "
+                    'evaluadas por el clasificador y no descarta otros hallazgos radiográficos.'
+                )
             else:
                 narrative = (
-                    f"Ninguna categoría patológica superó su umbral. Se muestra {data['label']} como la "
-                    'activación dominante únicamente para inspección técnica; no representa un hallazgo confirmado.'
+                    f"Mapa exploratorio de {data['label']}: el puntaje fue {data['probability'] * 100:.1f}% "
+                    f"y quedó bajo su umbral de {data['threshold'] * 100:.1f}% por "
+                    f"{abs(data['margin']) * 100:.1f} puntos. Se muestra para comparar la atención visual "
+                    'del modelo; no representa un hallazgo positivo.'
                 )
             explanations.append({
                 'class_name': explanation_class,
