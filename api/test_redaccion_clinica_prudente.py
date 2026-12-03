@@ -29,7 +29,8 @@ def test_la_categoria_automatizada_no_se_presenta_como_hallazgo_observado():
     escenario, prompt = build_prompt(request)
 
     assert escenario == 'HC_Radiografia'
-    assert 'Categorías automatizadas para revisión' in prompt
+    assert 'Resultado del modelo y significado técnico' in prompt
+    assert 'No copies la ficha completa' in prompt
     assert 'no la presentes como un hallazgo observado' in prompt
     assert 'no constituye un reporte radiológico' in prompt
     assert 'Redacta un reporte radiológico preliminar' not in prompt
