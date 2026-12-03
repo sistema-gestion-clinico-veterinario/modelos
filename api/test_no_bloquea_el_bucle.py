@@ -15,6 +15,19 @@ DURACION_TRABAJO = 0.4
 PAUSA_MAXIMA = 0.15
 
 
+async def stream_sin_llm(*_args, **_kwargs):
+    yield 'data: {"type":"done"}\n\n'
+
+
+async def diagnostico_completo():
+    respuesta = await router_diagnostico.generar_diagnostico(
+        motivo_consulta='tos persistente desde hace una semana', especie='Perro', nombre_paciente=None,
+        edad=None, sexo=None, peso=None,
+        archivo_radiografia=[ArchivoFalso('radio.png')], archivo_hemograma=[ArchivoFalso('hemo.png')],
+        _claims={})
+    return [trozo async for trozo in respuesta.body_iterator]
+
+
 async def medir_pausas_del_bucle(trabajo):
     pausas = []
     ultimo_latido = [time.perf_counter()]
@@ -155,15 +168,12 @@ class EndpointsNoBloqueanTest(unittest.IsolatedAsyncioTestCase):
                 mock.patch.object(router_diagnostico, '_combinar_predicciones', return_value=router_diagnostico.RadiografiResult()), \
                 mock.patch.object(router_diagnostico, '_parse_lab', return_value=None), \
                 mock.patch.object(router_diagnostico, 'build_messages', return_value=('escenario', [])), \
+                mock.patch.object(router_diagnostico, '_sse_stream', side_effect=stream_sin_llm), \
                 mock.patch.object(router_diagnostico, 'obtener_lector', return_value=object()), \
                 mock.patch.object(router_diagnostico, 'extraer_laboratorio', side_effect=trabajo_bloqueante), \
                 mock.patch.object(predictor, 'predict', side_effect=trabajo_bloqueante):
             _, pausa = await medir_pausas_del_bucle(
-                lambda: router_diagnostico.generar_diagnostico(
-                    motivo_consulta='tos persistente desde hace una semana', especie='Perro', nombre_paciente=None,
-                    edad=None, sexo=None, peso=None,
-                    archivo_radiografia=[ArchivoFalso('radio.png')], archivo_hemograma=[ArchivoFalso('hemo.png')],
-                    _claims={}))
+                diagnostico_completo)
 
         self.assertLess(pausa, PAUSA_MAXIMA)
 

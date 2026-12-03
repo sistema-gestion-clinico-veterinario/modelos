@@ -1,9 +1,42 @@
+import base64
 import time
+from io import BytesIO
+
+import numpy as np
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
+from PIL import Image
 from torchvision import models
 from config import CLASSES, NUM_CLASSES, DROPOUT, THRESHOLDS, CKPT_PATH, TRANSFORM
 from preprocessing import prepare_with_quality, extract_dicom_metadata
+
+
+CLASS_LABELS = {
+    'alveolar_pattern': 'Patrón alveolar',
+    'bronchial_pattern': 'Patrón bronquial',
+    'pleural_effusion': 'Efusión pleural',
+    'cardiomegaly': 'Cardiomegalia',
+    'no_finding': 'Sin hallazgos',
+}
+
+
+def _jpeg_data_url(image: Image.Image, quality: int = 82) -> str:
+    buffer = BytesIO()
+    image.convert('RGB').save(buffer, format='JPEG', quality=quality, optimize=True)
+    encoded = base64.b64encode(buffer.getvalue()).decode('ascii')
+    return f'data:image/jpeg;base64,{encoded}'
+
+
+def _overlay_gradcam(image: Image.Image, cam: np.ndarray) -> Image.Image:
+    """Superpone un mapa azul-amarillo-rojo sin afirmar segmentación anatómica."""
+    base = np.asarray(image.convert('RGB').resize((224, 224)), dtype=np.float32)
+    heat = np.zeros_like(base)
+    heat[:, :, 0] = np.clip(cam * 2.0, 0.0, 1.0) * 255.0
+    heat[:, :, 1] = np.clip(1.0 - np.abs(cam - 0.5) * 2.0, 0.0, 1.0) * 220.0
+    heat[:, :, 2] = np.clip((1.0 - cam) * 2.0, 0.0, 1.0) * 255.0
+    overlay = np.clip(base * 0.58 + heat * 0.42, 0, 255).astype(np.uint8)
+    return Image.fromarray(overlay, mode='RGB')
 
 
 class ModelPredictor:
@@ -22,6 +55,50 @@ class ModelPredictor:
         self.model = m.to(self.device)
         print(f'[predictor] Modelo cargado — device: {self.device}')
 
+    @staticmethod
+    def _explanation_index(probabilities: np.ndarray) -> int:
+        pathological = range(max(0, len(CLASSES) - 1))
+        positives = [
+            i for i in pathological
+            if float(probabilities[i]) >= THRESHOLDS.get(CLASSES[i], 0.5)
+        ]
+        if positives:
+            return max(
+                positives,
+                key=lambda i: float(probabilities[i]) - THRESHOLDS.get(CLASSES[i], 0.5),
+            )
+        no_finding = CLASSES.index('no_finding') if 'no_finding' in CLASSES else None
+        if no_finding is not None and float(probabilities[no_finding]) >= THRESHOLDS.get('no_finding', 0.5):
+            return no_finding
+        return max(pathological, key=lambda i: float(probabilities[i]))
+
+    def _forward_with_gradcam(self, tensor: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        if not hasattr(self.model, 'features'):
+            with torch.no_grad():
+                probabilities = torch.sigmoid(self.model(tensor))[0]
+            return probabilities.detach(), torch.zeros((224, 224), dtype=torch.float32)
+
+        activations: list[torch.Tensor] = []
+
+        def capture(_module, _inputs, output):
+            activations.append(output)
+
+        handle = self.model.features.register_forward_hook(capture)
+        try:
+            with torch.enable_grad():
+                logits = self.model(tensor)
+                probabilities = torch.sigmoid(logits)[0]
+                class_index = self._explanation_index(probabilities.detach().cpu().numpy())
+                gradients = torch.autograd.grad(logits[0, class_index], activations[0])[0]
+                weights = gradients.mean(dim=(2, 3), keepdim=True)
+                cam = torch.relu((weights * activations[0]).sum(dim=1, keepdim=True))
+                cam = F.interpolate(cam, size=(224, 224), mode='bilinear', align_corners=False)[0, 0]
+                cam_min, cam_max = cam.min(), cam.max()
+                cam = (cam - cam_min) / (cam_max - cam_min + 1e-8)
+                return probabilities.detach(), cam.detach().cpu()
+        finally:
+            handle.remove()
+
     def predict(self, file_bytes: bytes, filename: str) -> dict:
         if self.model is None:
             raise RuntimeError('Modelo no cargado. Llama a load() primero.')
@@ -30,8 +107,8 @@ class ModelPredictor:
         img, file_type, image_quality = prepare_with_quality(file_bytes, filename)
         tensor = TRANSFORM(img).unsqueeze(0).to(self.device)
 
-        with torch.no_grad():
-            probs = torch.sigmoid(self.model(tensor))[0].cpu().numpy()
+        probabilities, cam_tensor = self._forward_with_gradcam(tensor)
+        probs = probabilities.cpu().numpy()
 
         predictions = {}
         diagnoses   = []
@@ -40,12 +117,19 @@ class ModelPredictor:
             prob     = float(probs[i])
             positive = prob >= thr
             predictions[cls] = {
+                'label':       CLASS_LABELS.get(cls, cls),
                 'probability': round(prob, 4),
                 'positive':    positive,
-                'threshold':   thr
+                'threshold':   thr,
+                'margin':      round(prob - thr, 4),
             }
             if positive:
                 diagnoses.append(cls)
+
+        explanation_index = self._explanation_index(probs)
+        explanation_class = CLASSES[explanation_index]
+        cam = cam_tensor.numpy()
+        highlighted_area = float((cam >= 0.60).mean() * 100.0)
 
         result = {
             'model':        'densenet121',
@@ -53,6 +137,14 @@ class ModelPredictor:
             'predictions':  predictions,
             'diagnoses':    diagnoses,
             'inference_ms': round((time.time() - t0) * 1000, 2),
+            'explanation': {
+                'class_name': explanation_class,
+                'class_label': CLASS_LABELS.get(explanation_class, explanation_class),
+                'original_data_url': _jpeg_data_url(img),
+                'heatmap_data_url': _jpeg_data_url(_overlay_gradcam(img, cam)),
+                'highlighted_area_percent': round(highlighted_area, 1),
+                'method': 'Grad-CAM',
+            },
         }
         if file_type == 'dicom':
             result['dicom_metadata'] = extract_dicom_metadata(file_bytes)

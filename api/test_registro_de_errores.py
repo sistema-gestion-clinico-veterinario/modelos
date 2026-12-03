@@ -9,14 +9,32 @@ REGISTRO = 'router_diagnostico'
 PREDICCION = {'predictions': {}, 'diagnoses': []}
 
 
+async def stream_sin_llm(*_args, **_kwargs):
+    yield 'data: {"type":"done"}\n\n'
+
+
 async def diagnosticar(radiografias=(), hemogramas=()):
-    return await router_diagnostico.generar_diagnostico(
+    respuesta = await router_diagnostico.generar_diagnostico(
         motivo_consulta='tos persistente desde hace una semana', especie='Perro', nombre_paciente=None,
         edad=None, sexo=None, peso=None,
         archivo_radiografia=list(radiografias), archivo_hemograma=list(hemogramas), _claims={})
+    awaitable = [trozo async for trozo in respuesta.body_iterator]
+    return respuesta, awaitable
 
 
 class RadiografiasTest(unittest.IsolatedAsyncioTestCase):
+
+    async def test_el_primer_evento_se_envia_antes_de_la_inferencia(self):
+        flujo = router_diagnostico._diagnostico_stream(
+            'tos persistente desde hace una semana', 'Perro', None, None, None, None,
+            [('radio.png', '.png', b'contenido')], [],
+        )
+
+        primero = await anext(flujo)
+        await flujo.aclose()
+
+        self.assertIn('"type": "status"', primero)
+        self.assertIn('procesando_radiografias', primero)
 
     async def test_una_radiografia_que_falla_deja_un_registro_y_las_demas_se_procesan(self):
         combinar = mock.patch.object(router_diagnostico, '_combinar_predicciones',
@@ -24,6 +42,7 @@ class RadiografiasTest(unittest.IsolatedAsyncioTestCase):
         prediccion = mock.patch.object(predictor, 'predict', side_effect=[ValueError('imagen corrupta'), PREDICCION])
         with mock.patch.object(router_diagnostico, '_get_client', return_value=object()), \
                 mock.patch.object(router_diagnostico, 'build_messages', return_value=('escenario', [])), \
+                mock.patch.object(router_diagnostico, '_sse_stream', side_effect=stream_sin_llm), \
                 combinar as combinar_mock, prediccion:
             with self.assertLogs(REGISTRO, level='WARNING') as captura:
                 await diagnosticar(radiografias=[
@@ -43,9 +62,10 @@ class RadiografiasTest(unittest.IsolatedAsyncioTestCase):
     async def test_si_todas_fallan_se_registra_cada_una_y_la_respuesta_no_cambia(self):
         with mock.patch.object(router_diagnostico, '_get_client', return_value=object()), \
                 mock.patch.object(router_diagnostico, 'build_messages', return_value=('escenario', [])), \
+                mock.patch.object(router_diagnostico, '_sse_stream', side_effect=stream_sin_llm), \
                 mock.patch.object(predictor, 'predict', side_effect=RuntimeError('fallo')):
             with self.assertLogs(REGISTRO, level='WARNING') as captura:
-                respuesta = await diagnosticar(radiografias=[ArchivoFalso('a.png', b'a'), ArchivoFalso('b.png', b'b')])
+                respuesta, _ = await diagnosticar(radiografias=[ArchivoFalso('a.png', b'a'), ArchivoFalso('b.png', b'b')])
 
         self.assertEqual(2, len(captura.records))
         self.assertEqual('text/event-stream', respuesta.media_type)
@@ -53,6 +73,7 @@ class RadiografiasTest(unittest.IsolatedAsyncioTestCase):
     async def test_sin_fallos_no_se_registra_nada(self):
         with mock.patch.object(router_diagnostico, '_get_client', return_value=object()), \
                 mock.patch.object(router_diagnostico, 'build_messages', return_value=('escenario', [])), \
+                mock.patch.object(router_diagnostico, '_sse_stream', side_effect=stream_sin_llm), \
                 mock.patch.object(router_diagnostico, '_combinar_predicciones',
                                   return_value=router_diagnostico.RadiografiResult()), \
                 mock.patch.object(predictor, 'predict', return_value=PREDICCION):
@@ -65,6 +86,7 @@ class HemogramasTest(unittest.IsolatedAsyncioTestCase):
     async def _con_extraccion(self, **extraccion):
         with mock.patch.object(router_diagnostico, '_get_client', return_value=object()), \
                 mock.patch.object(router_diagnostico, 'build_messages', return_value=('escenario', [])), \
+                mock.patch.object(router_diagnostico, '_sse_stream', side_effect=stream_sin_llm), \
                 mock.patch.object(router_diagnostico, 'obtener_lector', return_value=object()), \
                 mock.patch.object(router_diagnostico, 'extraer_laboratorio', **extraccion):
             return await diagnosticar(hemogramas=[ArchivoFalso('luis_gomez_sangre.png', b'x')])
