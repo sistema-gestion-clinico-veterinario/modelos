@@ -70,6 +70,78 @@ def _combinar_predicciones(all_preds: List[dict]) -> RadiografiResult:
     return RadiografiResult(diagnoses=diagnoses, predictions=combined)
 
 
+def _concordancia_proyecciones(all_preds: List[dict]) -> dict:
+    """Resume coincidencia y variación por clase entre radiografías del mismo estudio."""
+    total = len(all_preds)
+    class_names = list(dict.fromkeys(
+        cls
+        for pred in all_preds
+        for cls in pred.get('predictions', {})
+        if cls != 'no_finding'
+    ))
+    classes = []
+    for cls in class_names:
+        observations = []
+        for index, pred in enumerate(all_preds, start=1):
+            data = pred.get('predictions', {}).get(cls)
+            if not data:
+                continue
+            observations.append({
+                'projection_index': index,
+                'probability': float(data.get('probability', 0)),
+                'threshold': float(data.get('threshold', 0.5)),
+                'positive': bool(data.get('positive', False)),
+            })
+        if not observations:
+            continue
+        positives = sum(1 for item in observations if item['positive'])
+        scores = [item['probability'] for item in observations]
+        strongest = max(observations, key=lambda item: item['probability'])
+        if total < 2:
+            status = 'single_projection'
+        elif positives == total and len(observations) == total:
+            status = 'concordant'
+        elif positives:
+            status = 'partial'
+        else:
+            status = 'below_threshold'
+        sample = next(
+            pred['predictions'][cls]
+            for pred in all_preds
+            if cls in pred.get('predictions', {})
+        )
+        classes.append({
+            'class_name': cls,
+            'class_label': sample.get('label', cls),
+            'status': status,
+            'positive_count': positives,
+            'evaluated_count': len(observations),
+            'mean_probability': round(sum(scores) / len(scores), 4),
+            'min_probability': round(min(scores), 4),
+            'max_probability': round(max(scores), 4),
+            'spread': round(max(scores) - min(scores), 4),
+            'strongest_projection_index': strongest['projection_index'],
+            'projections': observations,
+        })
+    classes.sort(
+        key=lambda item: (item['positive_count'], item['mean_probability']),
+        reverse=True,
+    )
+    if total < 2:
+        overall = 'single_projection'
+    elif any(item['status'] == 'concordant' and item['positive_count'] for item in classes):
+        overall = 'concordant'
+    elif any(item['status'] == 'partial' for item in classes):
+        overall = 'partial'
+    else:
+        overall = 'no_positive_concordance'
+    return {
+        'total_radiographs': total,
+        'overall_status': overall,
+        'classes': classes,
+    }
+
+
 def _parse_contextos(raw: Optional[str]) -> dict[str, list[dict]]:
     if not raw:
         return {'archivo_radiografia': [], 'archivo_hemograma': []}
@@ -194,6 +266,7 @@ async def _diagnostico_stream(
             'model': 'densenet121',
             'radiographs': all_preds,
             'summary': radio_result.model_dump(),
+            'concordance': _concordancia_proyecciones(all_preds),
             'errors': errores_radio,
         }
         # La evidencia técnica no debe depender del OCR ni de OpenAI. Se envía
@@ -243,6 +316,7 @@ async def _diagnostico_stream(
             'predictions': pred.get('predictions', {}),
             'diagnoses': pred.get('diagnoses', []),
         } for pred in all_preds],
+        concordancia=_concordancia_proyecciones(all_preds),
         radiografias_imagenes=[{
             'filename': pred.get('filename') or 'radiografia',
             'data_url': pred.get('original_data_url'),

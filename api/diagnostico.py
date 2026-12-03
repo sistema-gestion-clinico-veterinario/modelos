@@ -164,6 +164,7 @@ class DiagnosticoRequest(BaseModel):
     n_radiografias: int = 0
     radiografia: Optional[RadiografiResult] = None
     radiografias_detalle: List[Dict[str, Any]] = []
+    concordancia: Optional[Dict[str, Any]] = None
     radiografias_imagenes: List[Dict[str, str]] = []
     laboratorio: Optional[List[LaboratorioResult]] = None
     dicom_metadata: Optional[Dict[str, Any]] = None
@@ -283,6 +284,22 @@ def build_prompt(req: DiagnosticoRequest) -> Tuple[str, str]:
                     linea += f'; descripción del archivo: {descripcion}'
                 p.append(linea)
             p.append('')
+
+        if req.concordancia and req.concordancia.get('total_radiographs', 0) > 1:
+            p.append('**Concordancia calculada entre proyecciones:**')
+            p.append(f"- Estado global: {req.concordancia.get('overall_status', 'no determinado')}")
+            for item in req.concordancia.get('classes', []):
+                p.append(
+                    f"- {item.get('class_label', item.get('class_name'))}: "
+                    f"{item.get('positive_count', 0)} de {item.get('evaluated_count', 0)} proyecciones "
+                    f"sobre el umbral; promedio {item.get('mean_probability', 0) * 100:.1f}%; "
+                    f"rango {item.get('min_probability', 0) * 100:.1f}%–"
+                    f"{item.get('max_probability', 0) * 100:.1f}%."
+                )
+            p.append(
+                '*Usa esta concordancia para contrastar proyecciones. No conviertas coincidencia '
+                'algorítmica en confirmación diagnóstica y no enumeres consultas ni fechas.*\n'
+            )
 
         if req.dicom_metadata:
             proy = req.dicom_metadata.get('view_position')
