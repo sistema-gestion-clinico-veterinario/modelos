@@ -381,16 +381,12 @@ def build_prompt(req: DiagnosticoRequest) -> Tuple[str, str]:
     )
 
     CRONOLOGIA = (
-        '**Resumen del paciente y evolución cronológica** — indica especie, edad, sexo y peso. '
-        'El historial incluye una o más consultas; cada una tiene el encabezado '
-        '"=== CONSULTA N | FECHA: DD de MMMM de YYYY ===". '
-        'DEBES usar esa fecha exacta cada vez que menciones esa consulta. '
-        'Formato obligatorio: "El DD de MMMM de YYYY, el paciente fue presentado por [motivo]. '
-        '[Signos, examen físico, hallazgos relevantes]." '
-        'Si hay más de una consulta, narra cada una con su fecha exacta y destaca cambios '
-        'entre visitas (mejoría, deterioro, nuevos síntomas). '
-        'NUNCA uses frases como "en la primera consulta", "posteriormente" o "recientemente" '
-        'sin acompañarlas de la fecha exacta.'
+        '**Contexto clínico relevante** — presenta especie, edad, sexo y peso en una lista breve. '
+        'Después resume únicamente los signos, anamnesis, examen físico, observaciones y cambios '
+        'entre consultas que sean necesarios para interpretar el laboratorio o la radiografía. '
+        'No copies la ficha completa ni repitas datos administrativos. Cada consulta tiene el '
+        'encabezado "=== CONSULTA N | FECHA: DD de MMMM de YYYY ==="; usa esa fecha exacta al '
+        'mencionar un dato clínico y evita expresiones temporales ambiguas.'
     )
 
     tareas = {
@@ -420,7 +416,7 @@ def build_prompt(req: DiagnosticoRequest) -> Tuple[str, str]:
         'HC_Radiografia': (
             'Redacta una síntesis clínica complementaria con la siguiente estructura:\n'
             f'1. {CRONOLOGIA}\n'
-            '2. **Categorías automatizadas para revisión** — basándote ÚNICAMENTE en los resultados '
+            '2. **Resultado del modelo y significado técnico** — basándote ÚNICAMENTE en los resultados '
             'estructurados proporcionados. '
             'Si el análisis no reporta categorías sobre su umbral, indica únicamente que no hubo '
             'respaldo automatizado para patrón alveolar, patrón bronquial, efusión pleural o '
@@ -428,7 +424,7 @@ def build_prompt(req: DiagnosticoRequest) -> Tuple[str, str]:
             'el clasificador no evalúa. Si una categoría supera su umbral, indica que obtuvo respaldo '
             'automatizado y que debe corroborarse en la imagen original; no la presentes como un '
             'hallazgo observado ni inventes localización, extensión o gravedad.\n'
-            '3. **Contraste visual asistido** — para cada placa, indica qué signos visuales concretos '
+            '3. **Interpretación visual de la radiografía** — para cada placa, indica qué signos visuales concretos '
             'apoyan o contradicen las categorías automatizadas. Si prioriza patrón alveolar, revisa '
             'opacidad pulmonar, broncogramas aéreos, distribución y signo de silueta. Revisa también '
             'la silueta cardiaca y declara expresamente cualquier desacuerdo con el clasificador.\n'
@@ -443,7 +439,7 @@ def build_prompt(req: DiagnosticoRequest) -> Tuple[str, str]:
         'HC_Hemograma_Radiografia': (
             'Redacta una síntesis clínica complementaria integrada con la siguiente estructura:\n'
             f'1. {CRONOLOGIA}\n'
-            '2. **Categorías automatizadas para revisión** — basándote ÚNICAMENTE en los resultados '
+            '2. **Resultado del modelo y significado técnico** — basándote ÚNICAMENTE en los resultados '
             'estructurados proporcionados. '
             'Si no se reportan categorías sobre su umbral, indica únicamente que no hubo respaldo '
             'automatizado para las cuatro categorías patológicas evaluadas. No declares normales '
@@ -451,7 +447,7 @@ def build_prompt(req: DiagnosticoRequest) -> Tuple[str, str]:
             'Si una categoría supera su umbral, indica que obtuvo respaldo automatizado y que debe '
             'corroborarse en la imagen original; no la presentes como un hallazgo observado ni '
             'inventes localización, extensión o gravedad.\n'
-            '3. **Contraste visual asistido** — para cada placa, indica qué signos visuales concretos '
+            '3. **Interpretación visual de la radiografía** — para cada placa, indica qué signos visuales concretos '
             'apoyan o contradicen las categorías automatizadas. Si prioriza patrón alveolar, revisa '
             'opacidad pulmonar, broncogramas aéreos, distribución y signo de silueta. Revisa también '
             'la silueta cardiaca y declara expresamente cualquier desacuerdo con el clasificador.\n'
