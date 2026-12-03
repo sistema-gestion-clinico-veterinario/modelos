@@ -31,10 +31,13 @@ def test_la_categoria_automatizada_no_se_presenta_como_hallazgo_observado():
     assert escenario == 'HC_Radiografia'
     assert 'Resultado del modelo y significado técnico' in prompt
     assert 'No copies la ficha completa' in prompt
+    assert 'no muestres números de consulta ni fechas' in prompt
     assert 'no la presentes como un hallazgo observado' in prompt
     assert 'no constituye un reporte radiológico' in prompt
     assert 'Redacta un reporte radiológico preliminar' not in prompt
     assert 'se identifican hallazgos compatibles' not in SYSTEM_PROMPT
+    assert 'No existe soporte visual suficiente' in SYSTEM_PROMPT
+    assert 'Evidencia visual a favor' in SYSTEM_PROMPT
 
 
 def test_las_radiografias_se_envian_a_la_revision_visual_de_openai():

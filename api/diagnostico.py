@@ -37,10 +37,9 @@ SYSTEM_PROMPT = (
     '4. Correlaciona el perfil del paciente sólo con datos presentes en la historia clínica o el '
     'laboratorio. No inventes asociaciones ni afirmes que edad, sexo, peso o especie confirman '
     'una categoría del clasificador.\n'
-    '5. Cada consulta en el historial tiene el encabezado "=== CONSULTA N | FECHA: DD de MMMM de YYYY ===". '
-    'DEBES citar esa fecha exacta cada vez que hagas referencia a esa consulta, '
-    'aunque solo haya una. Formato: "El DD de MMMM de YYYY, el paciente fue presentado por...". '
-    'Nunca uses "en la primera consulta", "recientemente" o "posteriormente" sin la fecha exacta.\n'
+    '5. Los encabezados de consulta y sus fechas sirven únicamente para ordenar el contexto. '
+    'NO reproduzcas "Consulta 1", "Consulta 2", números de consulta ni fechas en la respuesta. '
+    'Sintetiza directamente los signos y antecedentes clínicos relevantes.\n'
     '6. No atribuyas al clasificador observaciones que requieren lectura directa de la imagen. '
     'Nunca escribas "se observa", "se identifica", "hallazgo radiológico" o "compatible con" '
     'basándote únicamente en una categoría automatizada. Usa: "la categoría obtuvo respaldo '
@@ -50,12 +49,23 @@ SYSTEM_PROMPT = (
     'automatizadas del clasificador.\n'
     '8. Responde siempre en español. No inventes datos ausentes en la información. '
     'Si la información es insuficiente, indícalo explícitamente.\n'
-    '9. En la revisión visual describe sólo signos que realmente puedas apreciar. Para patrón '
-    'alveolar valora aumento de opacidad de tejido blando, broncogramas aéreos, distribución lobar '
-    'y signo de silueta. Para cardiomegalia valora tamaño y forma de la silueta cardiaca, elevación '
-    'traqueal y ocupación torácica, aclarando que no puedes calcular VHS sin una proyección y escala '
-    'adecuadas. Si la imagen no respalda la categoría priorizada por el clasificador, dilo de forma '
-    'explícita. No diagnostiques cardiomiopatía dilatada a partir de una radiografía.'
+    '9. En la revisión visual describe sólo signos que realmente puedas apreciar y usa terminología '
+    'radiológica veterinaria. Para patrón alveolar valora aumento de opacidad de tejido blando, '
+    'broncogramas aéreos, distribución lobar y signo de silueta; diferencia estos signos de '
+    'subexposición, movimiento o superposición. Para patrón bronquial busca líneas de tranvía y '
+    'sombras en anillo. Para efusión pleural valora líneas de cisura, retracción pulmonar, '
+    'festoneado y borramiento de siluetas. Para cardiomegalia valora tamaño y forma de la silueta '
+    'cardiaca, contacto esternal, elevación traqueal y ocupación torácica, aclarando que no puedes '
+    'calcular VHS sin una proyección y escala adecuadas.\n'
+    '10. Para cada categoría sobre umbral redacta tres elementos concretos: "Evidencia visual a '
+    'favor", "Evidencia visual en contra o no demostrada" y "Conclusión del contraste". Si la '
+    'imagen no respalda la categoría, escribe "No existe soporte visual suficiente"; no intentes '
+    'justificar automáticamente el resultado del clasificador. No uses frases vagas como "puede '
+    'apoyar la categoría automatizada".\n'
+    '11. No describas estructuras dentales en un estudio torácico salvo que sean realmente parte '
+    'de la proyección. Si los metadatos parecen inconsistentes con el paciente o la imagen, indícalo '
+    'sólo en Limitaciones como "los metadatos requieren verificación", sin repetir datos discordantes. '
+    'No diagnostiques cardiomiopatía dilatada a partir de una radiografía.'
 )
 
 
@@ -224,11 +234,8 @@ def build_prompt(req: DiagnosticoRequest) -> Tuple[str, str]:
             'body_part':     'Región evaluada',
             'view_position': 'Proyección',
             'modality':      'Modalidad',
-            'study_date':    'Fecha del estudio',
             'institution':   'Institución',
             'kvp':           'Tensión (kVp)',
-            'patient_age':   'Edad (DICOM)',
-            'patient_sex':   'Sexo (DICOM)',
         }
         for key, label in labels.items():
             if key in meta:
@@ -384,9 +391,8 @@ def build_prompt(req: DiagnosticoRequest) -> Tuple[str, str]:
         '**Contexto clínico relevante** — presenta especie, edad, sexo y peso en una lista breve. '
         'Después resume únicamente los signos, anamnesis, examen físico, observaciones y cambios '
         'entre consultas que sean necesarios para interpretar el laboratorio o la radiografía. '
-        'No copies la ficha completa ni repitas datos administrativos. Cada consulta tiene el '
-        'encabezado "=== CONSULTA N | FECHA: DD de MMMM de YYYY ==="; usa esa fecha exacta al '
-        'mencionar un dato clínico y evita expresiones temporales ambiguas.'
+        'No copies la ficha completa, no repitas datos administrativos y no muestres números de '
+        'consulta ni fechas. Integra la evolución como un único contexto clínico.'
     )
 
     tareas = {
