@@ -1,4 +1,5 @@
 import base64
+import threading
 import time
 from io import BytesIO
 
@@ -43,6 +44,10 @@ class ModelPredictor:
     def __init__(self):
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
         self.model  = None
+        # DenseNet y sus hooks de Grad-CAM son compartidos por todas las peticiones.
+        # La inferencia se ejecuta en un hilo; serializarla evita que dos solicitudes
+        # mezclen activaciones o retiren el hook de la otra.
+        self._inference_lock = threading.Lock()
 
     def load(self):
         m = models.densenet121(weights=None, memory_efficient=True)
@@ -56,27 +61,36 @@ class ModelPredictor:
         print(f'[predictor] Modelo cargado — device: {self.device}')
 
     @staticmethod
-    def _explanation_index(probabilities: np.ndarray) -> int:
+    def _explanation_indices(probabilities: np.ndarray) -> list[int]:
         pathological = range(max(0, len(CLASSES) - 1))
         positives = [
             i for i in pathological
             if float(probabilities[i]) >= THRESHOLDS.get(CLASSES[i], 0.5)
         ]
         if positives:
-            return max(
+            return sorted(
                 positives,
                 key=lambda i: float(probabilities[i]) - THRESHOLDS.get(CLASSES[i], 0.5),
+                reverse=True,
             )
         no_finding = CLASSES.index('no_finding') if 'no_finding' in CLASSES else None
         if no_finding is not None and float(probabilities[no_finding]) >= THRESHOLDS.get('no_finding', 0.5):
-            return no_finding
-        return max(pathological, key=lambda i: float(probabilities[i]))
+            return [no_finding]
+        return [max(pathological, key=lambda i: float(probabilities[i]))]
 
-    def _forward_with_gradcam(self, tensor: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    @staticmethod
+    def _normalizar_cam(cam: torch.Tensor) -> torch.Tensor:
+        cam_min, cam_max = cam.min(), cam.max()
+        return (cam - cam_min) / (cam_max - cam_min + 1e-8)
+
+    def _forward_with_gradcams(self, tensor: torch.Tensor) -> tuple[torch.Tensor, dict[int, torch.Tensor]]:
         if not hasattr(self.model, 'features'):
             with torch.no_grad():
                 probabilities = torch.sigmoid(self.model(tensor))[0]
-            return probabilities.detach(), torch.zeros((224, 224), dtype=torch.float32)
+            indices = self._explanation_indices(probabilities.detach().cpu().numpy())
+            return probabilities.detach(), {
+                index: torch.zeros((224, 224), dtype=torch.float32) for index in indices
+            }
 
         activations: list[torch.Tensor] = []
 
@@ -88,16 +102,57 @@ class ModelPredictor:
             with torch.enable_grad():
                 logits = self.model(tensor)
                 probabilities = torch.sigmoid(logits)[0]
-                class_index = self._explanation_index(probabilities.detach().cpu().numpy())
-                gradients = torch.autograd.grad(logits[0, class_index], activations[0])[0]
-                weights = gradients.mean(dim=(2, 3), keepdim=True)
-                cam = torch.relu((weights * activations[0]).sum(dim=1, keepdim=True))
-                cam = F.interpolate(cam, size=(224, 224), mode='bilinear', align_corners=False)[0, 0]
-                cam_min, cam_max = cam.min(), cam.max()
-                cam = (cam - cam_min) / (cam_max - cam_min + 1e-8)
-                return probabilities.detach(), cam.detach().cpu()
+                indices = self._explanation_indices(probabilities.detach().cpu().numpy())
+                cams: dict[int, torch.Tensor] = {}
+                for position, class_index in enumerate(indices):
+                    gradients = torch.autograd.grad(
+                        logits[0, class_index],
+                        activations[0],
+                        retain_graph=position < len(indices) - 1,
+                    )[0]
+                    weights = gradients.mean(dim=(2, 3), keepdim=True)
+                    cam = torch.relu((weights * activations[0]).sum(dim=1, keepdim=True))
+                    cam = F.interpolate(cam, size=(224, 224), mode='bilinear', align_corners=False)[0, 0]
+                    cams[class_index] = self._normalizar_cam(cam).detach().cpu()
+                return probabilities.detach(), cams
         finally:
             handle.remove()
+
+    @staticmethod
+    def _visual_focus(cam: np.ndarray) -> dict:
+        weights = np.clip(cam.astype(np.float64), 0.0, None)
+        total = float(weights.sum())
+        if total <= 1e-8:
+            return {'x_percent': 50.0, 'y_percent': 50.0, 'zone': 'centro de la imagen'}
+        yy, xx = np.indices(weights.shape)
+        x = float((xx * weights).sum() / total / max(1, weights.shape[1] - 1) * 100.0)
+        y = float((yy * weights).sum() / total / max(1, weights.shape[0] - 1) * 100.0)
+        horizontal = 'izquierdo' if x < 40 else 'derecho' if x > 60 else 'central'
+        vertical = 'superior' if y < 40 else 'inferior' if y > 60 else 'medio'
+        return {
+            'x_percent': round(x, 1),
+            'y_percent': round(y, 1),
+            'zone': f'sector visual {vertical} {horizontal}',
+        }
+
+    @staticmethod
+    def _technical_conclusion(predictions: dict, diagnoses: list[str]) -> str:
+        positives = [
+            (name, data) for name, data in predictions.items()
+            if data.get('positive') and name != 'no_finding'
+        ]
+        positives.sort(key=lambda item: item[1].get('margin', 0), reverse=True)
+        if not positives:
+            return (
+                'Ninguna de las categorías patológicas evaluadas superó su umbral específico. '
+                'Esto no equivale a una radiografía normal ni descarta enfermedades fuera del clasificador.'
+            )
+        fragments = [
+            f"{data['label']} ({data['probability'] * 100:.1f}% frente a {data['threshold'] * 100:.1f}%; "
+            f"margen {data['margin'] * 100:+.1f} puntos)"
+            for _, data in positives
+        ]
+        return 'El modelo encontró respaldo automatizado para ' + '; '.join(fragments) + '.'
 
     def predict(self, file_bytes: bytes, filename: str) -> dict:
         if self.model is None:
@@ -107,8 +162,9 @@ class ModelPredictor:
         img, file_type, image_quality = prepare_with_quality(file_bytes, filename)
         tensor = TRANSFORM(img).unsqueeze(0).to(self.device)
 
-        probabilities, cam_tensor = self._forward_with_gradcam(tensor)
-        probs = probabilities.cpu().numpy()
+        with self._inference_lock:
+            probabilities, cam_tensors = self._forward_with_gradcams(tensor)
+            probs = probabilities.cpu().numpy()
 
         predictions = {}
         diagnoses   = []
@@ -126,10 +182,40 @@ class ModelPredictor:
             if positive:
                 diagnoses.append(cls)
 
-        explanation_index = self._explanation_index(probs)
-        explanation_class = CLASSES[explanation_index]
-        cam = cam_tensor.numpy()
-        highlighted_area = float((cam >= 0.60).mean() * 100.0)
+        original_data_url = _jpeg_data_url(img)
+        explanations = []
+        for explanation_index, cam_tensor in cam_tensors.items():
+            explanation_class = CLASSES[explanation_index]
+            data = predictions[explanation_class]
+            cam = cam_tensor.numpy()
+            highlighted_area = float((cam >= 0.60).mean() * 100.0)
+            focus = self._visual_focus(cam)
+            if data['positive'] and explanation_class != 'no_finding':
+                narrative = (
+                    f"Para {data['label']}, el modelo obtuvo {data['probability'] * 100:.1f}% frente a su "
+                    f"umbral específico de {data['threshold'] * 100:.1f}%, una diferencia de "
+                    f"{data['margin'] * 100:+.1f} puntos. La mayor influencia visual se concentra en el "
+                    f"{focus['zone']} y el mapa resalta {highlighted_area:.1f}% de la imagen procesada. "
+                    'El mapa explica la decisión del clasificador; no delimita una lesión ni confirma un diagnóstico.'
+                )
+            else:
+                narrative = (
+                    f"Ninguna categoría patológica superó su umbral. Se muestra {data['label']} como la "
+                    'activación dominante únicamente para inspección técnica; no representa un hallazgo confirmado.'
+                )
+            explanations.append({
+                'class_name': explanation_class,
+                'class_label': data['label'],
+                'probability': data['probability'],
+                'threshold': data['threshold'],
+                'margin': data['margin'],
+                'positive': data['positive'],
+                'heatmap_data_url': _jpeg_data_url(_overlay_gradcam(img, cam)),
+                'highlighted_area_percent': round(highlighted_area, 1),
+                'focus': focus,
+                'narrative': narrative,
+                'method': 'Grad-CAM',
+            })
 
         result = {
             'model':        'densenet121',
@@ -137,14 +223,11 @@ class ModelPredictor:
             'predictions':  predictions,
             'diagnoses':    diagnoses,
             'inference_ms': round((time.time() - t0) * 1000, 2),
-            'explanation': {
-                'class_name': explanation_class,
-                'class_label': CLASS_LABELS.get(explanation_class, explanation_class),
-                'original_data_url': _jpeg_data_url(img),
-                'heatmap_data_url': _jpeg_data_url(_overlay_gradcam(img, cam)),
-                'highlighted_area_percent': round(highlighted_area, 1),
-                'method': 'Grad-CAM',
-            },
+            'original_data_url': original_data_url,
+            'explanations': explanations,
+            # Compatibilidad con clientes publicados antes de la vista multiclase.
+            'explanation': {**explanations[0], 'original_data_url': original_data_url},
+            'technical_conclusion': self._technical_conclusion(predictions, diagnoses),
         }
         if file_type == 'dicom':
             result['dicom_metadata'] = extract_dicom_metadata(file_bytes)

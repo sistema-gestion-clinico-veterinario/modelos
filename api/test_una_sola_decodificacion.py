@@ -177,6 +177,12 @@ class UnaSolaDecodificacionTest(unittest.TestCase):
         self.assertEqual(calidad_original(datos), resultado['image_quality'])
         self.assertEqual('Grad-CAM', resultado['explanation']['method'])
         self.assertTrue(resultado['explanation']['heatmap_data_url'].startswith('data:image/jpeg;base64,'))
+        self.assertGreaterEqual(len(resultado['explanations']), 1)
+        self.assertIn('technical_conclusion', resultado)
+        for explicacion in resultado['explanations']:
+            self.assertIn('narrative', explicacion)
+            self.assertIn('focus', explicacion)
+            self.assertIn('margin', explicacion)
 
     def test_el_codigo_original_decodificaba_dos_veces(self):
         datos = self.imagenes['png_gris']
