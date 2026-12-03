@@ -36,6 +36,29 @@ class RadiografiasTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('"type": "status"', primero)
         self.assertIn('procesando_radiografias', primero)
 
+    async def test_la_evidencia_radiografica_llega_antes_de_procesar_el_hemograma(self):
+        prediccion = {
+            'predictions': {},
+            'diagnoses': [],
+            'technical_conclusion': 'Sin categorías sobre umbral.',
+        }
+        flujo = router_diagnostico._diagnostico_stream(
+            'tos persistente desde hace una semana', 'Perro', None, None, None, None,
+            [('radio.png', '.png', b'contenido', {'consulta_id': 8, 'archivo_id': 21})],
+            [('hemo.png', '.png', b'contenido')],
+        )
+
+        with mock.patch.object(router_diagnostico, 'inferir', new=mock.AsyncMock(return_value=prediccion)), \
+                mock.patch.object(router_diagnostico, '_combinar_predicciones',
+                                  return_value=router_diagnostico.RadiografiResult()):
+            await anext(flujo)
+            evidencia = await anext(flujo)
+            await flujo.aclose()
+
+        self.assertIn('"type": "model_result"', evidencia)
+        self.assertIn('"analysis_id": "8:21"', evidencia)
+        self.assertIn('"consulta_id": 8', evidencia)
+
     async def test_una_radiografia_que_falla_deja_un_registro_y_las_demas_se_procesan(self):
         combinar = mock.patch.object(router_diagnostico, '_combinar_predicciones',
                                      return_value=router_diagnostico.RadiografiResult())
