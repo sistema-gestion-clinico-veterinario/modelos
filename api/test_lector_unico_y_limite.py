@@ -15,6 +15,14 @@ from predictor import predictor
 MEGABYTE = 1024 * 1024
 
 
+async def consumir(respuesta):
+    return [trozo async for trozo in respuesta.body_iterator]
+
+
+async def stream_sin_llm(*_args, **_kwargs):
+    yield 'data: {"type":"done"}\n\n'
+
+
 class LectorUnicoTest(unittest.TestCase):
 
     def setUp(self):
@@ -156,15 +164,17 @@ class EndpointsConLimiteTest(unittest.IsolatedAsyncioTestCase):
                 mock.patch.object(router_diagnostico, '_combinar_predicciones', return_value=router_diagnostico.RadiografiResult()), \
                 mock.patch.object(router_diagnostico, '_parse_lab', return_value=None), \
                 mock.patch.object(router_diagnostico, 'build_messages', return_value=('escenario', [])), \
+                mock.patch.object(router_diagnostico, '_sse_stream', side_effect=stream_sin_llm), \
                 mock.patch.object(router_diagnostico, 'obtener_lector', return_value=object()), \
                 mock.patch.object(router_diagnostico, 'extraer_laboratorio', return_value={'ok': True}) as extraccion, \
                 mock.patch.object(predictor, 'predict', return_value={'ok': True}):
-            await router_diagnostico.generar_diagnostico(
+            respuesta = await router_diagnostico.generar_diagnostico(
                 motivo_consulta='tos persistente desde hace una semana', especie='Perro', nombre_paciente=None,
                 edad=None, sexo=None, peso=None,
                 archivo_radiografia=[ArchivoFalso('radio.png', b'x' * 400)],
                 archivo_hemograma=[ArchivoFalso('hemo.png', b'x' * 400)],
                 _claims={})
+            await consumir(respuesta)
 
         extraccion.assert_called_once()
 
