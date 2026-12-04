@@ -149,22 +149,10 @@ class ModelPredictor:
 
     @staticmethod
     def _technical_conclusion(predictions: dict, diagnoses: list[str]) -> str:
-        positives = [
-            (name, data) for name, data in predictions.items()
-            if data.get('positive') and name != 'no_finding'
-        ]
-        positives.sort(key=lambda item: item[1].get('margin', 0), reverse=True)
-        if not positives:
-            return (
-                'Ninguna de las categorías patológicas evaluadas superó su umbral específico. '
-                'Esto no equivale a una radiografía normal ni descarta enfermedades fuera del clasificador.'
-            )
-        fragments = [
-            f"{data['label']} ({data['probability'] * 100:.1f}% frente a {data['threshold'] * 100:.1f}%; "
-            f"margen {data['margin'] * 100:+.1f} puntos)"
-            for _, data in positives
-        ]
-        return 'El modelo encontró respaldo automatizado para ' + '; '.join(fragments) + '.'
+        # La conclusión clínica se genera en la capa de interpretación multimodal.
+        # Se conserva el campo por compatibilidad con clientes anteriores, sin
+        # producir mensajes clínicos prefabricados a partir de un puntaje.
+        return ''
 
     def predict(self, file_bytes: bytes, filename: str) -> dict:
         if self.model is None:
@@ -202,27 +190,6 @@ class ModelPredictor:
             cam = cam_tensor.numpy()
             highlighted_area = float((cam >= 0.60).mean() * 100.0)
             focus = self._visual_focus(cam)
-            if data['positive'] and explanation_class != 'no_finding':
-                narrative = (
-                    f"Para {data['label']}, el modelo obtuvo {data['probability'] * 100:.1f}% frente a su "
-                    f"umbral específico de {data['threshold'] * 100:.1f}%, una diferencia de "
-                    f"{data['margin'] * 100:+.1f} puntos. La mayor influencia visual se concentra en el "
-                    f"{focus['zone']} y el mapa resalta {highlighted_area:.1f}% de la imagen procesada. "
-                    'El mapa explica la decisión del clasificador; no delimita una lesión ni confirma un diagnóstico.'
-                )
-            elif explanation_class == 'no_finding' and data['positive']:
-                narrative = (
-                    f"{data['label']} alcanzó {data['probability'] * 100:.1f}% frente a su umbral de "
-                    f"{data['threshold'] * 100:.1f}%. Este resultado solo se refiere a las categorías "
-                    'evaluadas por el clasificador y no descarta otros hallazgos radiográficos.'
-                )
-            else:
-                narrative = (
-                    f"Mapa exploratorio de {data['label']}: el puntaje fue {data['probability'] * 100:.1f}% "
-                    f"y quedó bajo su umbral de {data['threshold'] * 100:.1f}% por "
-                    f"{abs(data['margin']) * 100:.1f} puntos. Se muestra para comparar la atención visual "
-                    'del modelo; no representa un hallazgo positivo.'
-                )
             explanations.append({
                 'class_name': explanation_class,
                 'class_label': data['label'],
@@ -233,7 +200,9 @@ class ModelPredictor:
                 'heatmap_data_url': _jpeg_data_url(_overlay_gradcam(img, cam)),
                 'highlighted_area_percent': round(highlighted_area, 1),
                 'focus': focus,
-                'narrative': narrative,
+                # La interpretación narrativa pertenece al asistente multimodal,
+                # que dispone de la imagen y del contexto clínico completo.
+                'narrative': '',
                 'method': 'Grad-CAM',
             })
 

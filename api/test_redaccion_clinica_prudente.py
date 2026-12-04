@@ -7,7 +7,7 @@ from api.diagnostico import (
 )
 
 
-def test_la_categoria_automatizada_no_se_presenta_como_hallazgo_observado():
+def test_la_interpretacion_se_solicita_como_prosa_veterinaria_sin_puntajes():
     request = DiagnosticoRequest(
         motivo_consulta='Paciente con tos persistente registrada durante la atención.',
         especie='Perro',
@@ -29,15 +29,14 @@ def test_la_categoria_automatizada_no_se_presenta_como_hallazgo_observado():
     escenario, prompt = build_prompt(request)
 
     assert escenario == 'HC_Radiografia'
-    assert 'Resultado del modelo y significado técnico' in prompt
-    assert 'No copies la ficha completa' in prompt
-    assert 'no muestres números de consulta ni fechas' in prompt
-    assert 'no la presentes como un hallazgo observado' in prompt
-    assert 'no constituye un reporte radiológico' in prompt
-    assert 'Redacta un reporte radiológico preliminar' not in prompt
-    assert 'se identifican hallazgos compatibles' not in SYSTEM_PROMPT
-    assert 'No existe soporte visual suficiente' in SYSTEM_PROMPT
-    assert 'Evidencia visual a favor' in SYSTEM_PROMPT
+    assert 'lectura radiográfica veterinaria detallada' in prompt
+    assert 'campos pulmonares' in prompt
+    assert 'sin mencionar resultados numéricos' in prompt
+    assert 'No utilices numeración, viñetas, tablas ni frases aisladas' in prompt
+    assert 'Escribe en párrafos narrativos completos' in SYSTEM_PROMPT
+    assert 'No menciones porcentajes, puntajes, promedios' in SYSTEM_PROMPT
+    assert 'No diagnostiques cardiomiopatía dilatada únicamente con radiografía' in SYSTEM_PROMPT
+    assert 'evidencia a favor / evidencia en contra' in SYSTEM_PROMPT
 
 
 def test_las_radiografias_se_envian_a_la_revision_visual_de_openai():
@@ -61,7 +60,11 @@ def test_las_radiografias_se_envian_a_la_revision_visual_de_openai():
     assert isinstance(contenido, list)
     assert any(item.get('type') == 'image_url' for item in contenido)
     assert any(
-        item.get('type') == 'text' and 'Contrasta cada imagen adjunta' in item.get('text', '')
+        item.get('type') == 'text' and 'lectura visual veterinaria directa' in item.get('text', '')
         for item in contenido
     )
-    assert 'No uses barras verticales' in SYSTEM_PROMPT
+    assert not any(
+        item.get('type') == 'text' and 'torax-lateral.jpg' in item.get('text', '')
+        for item in contenido
+    )
+    assert 'representaciones PNG obtenidas de archivos DICOM' in SYSTEM_PROMPT

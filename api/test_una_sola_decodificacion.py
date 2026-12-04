@@ -215,6 +215,7 @@ class UnaSolaDecodificacionTest(unittest.TestCase):
         self.assertEqual('dicom', resultado['file_type'])
         self.assertIn('dicom_metadata', resultado)
         self.assertNotIn('image_quality', resultado)
+        self.assertTrue(resultado['original_data_url'].startswith('data:image/jpeg;base64,'))
 
     def test_una_imagen_invalida_sigue_lanzando_un_error(self):
         with self.assertRaises(Exception):
