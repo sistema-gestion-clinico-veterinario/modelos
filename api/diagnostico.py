@@ -1,8 +1,6 @@
 from __future__ import annotations
 import base64
 import io
-import os
-import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 from pydantic import BaseModel, Field
 
@@ -16,56 +14,42 @@ CLASES_ES: Dict[str, str] = {
 }
 
 SYSTEM_PROMPT = (
-    'Eres un asistente de redacción clínica veterinaria basado en inteligencia artificial. '
-    'Tu función es generar una síntesis clínica complementaria para el médico veterinario responsable. '
-    'Puedes contrastar visualmente las radiografías adjuntas, pero no emites diagnósticos definitivos. '
-    'Trabajas exclusivamente con: (1) las predicciones estructuradas de un modelo CNN '
-    '(DenseNet-121 entrenado en radiología veterinaria), (2) los datos clínicos ingresados '
-    'por el veterinario, (3) los resultados de laboratorio cuando estén disponibles y '
-    '(4) las radiografías adjuntas para una segunda lectura visual asistida. '
-    'Toda síntesis que generes debe dejar claro que es un instrumento de apoyo a la '
-    'interpretación clínica y que requiere validación del médico veterinario responsable. '
-    'REGLAS DE REDACCIÓN — debes cumplirlas siempre:\n'
-    '1. INICIA con "## Datos del paciente" y presenta nombre, especie, edad, sexo y peso '
-    'en una lista breve, una línea por dato. No uses barras verticales ni una sola línea compacta.\n'
-    '2. El resultado técnico del modelo radiográfico se presenta en un panel independiente. '
-    'En la síntesis narrativa NO repitas puntuaciones, porcentajes ni umbrales. Cuando una categoría '
-    'supere su umbral, escribe únicamente que obtuvo respaldo automatizado en el clasificador; '
-    'no conviertas ese resultado en un hallazgo radiológico observado.\n'
-    '3. Cuando incluyas laboratorio, cita los VALORES NUMÉRICOS con unidad y rango de referencia. '
-    'No generalices: escribe "Hematocrito 18 % (ref. 37-55 %)" en lugar de "anemia grave".\n'
-    '4. Correlaciona el perfil del paciente sólo con datos presentes en la historia clínica o el '
-    'laboratorio. No inventes asociaciones ni afirmes que edad, sexo, peso o especie confirman '
-    'una categoría del clasificador.\n'
-    '5. Los encabezados de consulta y sus fechas sirven únicamente para ordenar el contexto. '
-    'NO reproduzcas "Consulta 1", "Consulta 2", números de consulta ni fechas en la respuesta. '
-    'Sintetiza directamente los signos y antecedentes clínicos relevantes.\n'
-    '6. No atribuyas al clasificador observaciones que requieren lectura directa de la imagen. '
-    'Nunca escribas "se observa", "se identifica", "hallazgo radiológico" o "compatible con" '
-    'basándote únicamente en una categoría automatizada. Usa: "la categoría obtuvo respaldo '
-    'automatizado" y "el médico veterinario deberá corroborarlo en la imagen original".\n'
-    '7. Evita frases como "el sistema diagnostica", "el diagnóstico es" o "el modelo encontró". '
-    'Diferencia siempre los datos clínicos registrados, los valores de laboratorio y las categorías '
-    'automatizadas del clasificador.\n'
-    '8. Responde siempre en español. No inventes datos ausentes en la información. '
-    'Si la información es insuficiente, indícalo explícitamente.\n'
-    '9. En la revisión visual describe sólo signos que realmente puedas apreciar y usa terminología '
-    'radiológica veterinaria. Para patrón alveolar valora aumento de opacidad de tejido blando, '
-    'broncogramas aéreos, distribución lobar y signo de silueta; diferencia estos signos de '
-    'subexposición, movimiento o superposición. Para patrón bronquial busca líneas de tranvía y '
-    'sombras en anillo. Para efusión pleural valora líneas de cisura, retracción pulmonar, '
-    'festoneado y borramiento de siluetas. Para cardiomegalia valora tamaño y forma de la silueta '
-    'cardiaca, contacto esternal, elevación traqueal y ocupación torácica, aclarando que no puedes '
-    'calcular VHS sin una proyección y escala adecuadas.\n'
-    '10. Para cada categoría sobre umbral redacta tres elementos concretos: "Evidencia visual a '
-    'favor", "Evidencia visual en contra o no demostrada" y "Conclusión del contraste". Si la '
-    'imagen no respalda la categoría, escribe "No existe soporte visual suficiente"; no intentes '
-    'justificar automáticamente el resultado del clasificador. No uses frases vagas como "puede '
-    'apoyar la categoría automatizada".\n'
-    '11. No describas estructuras dentales en un estudio torácico salvo que sean realmente parte '
-    'de la proyección. Si los metadatos parecen inconsistentes con el paciente o la imagen, indícalo '
-    'sólo en Limitaciones como "los metadatos requieren verificación", sin repetir datos discordantes. '
-    'No diagnostiques cardiomiopatía dilatada a partir de una radiografía.'
+    'Actúas como asistente de redacción clínica para un médico veterinario. Recibes la historia '
+    'clínica, resultados de laboratorio, salidas estructuradas de un clasificador y las imágenes '
+    'radiográficas originales o representaciones PNG obtenidas de archivos DICOM. Tu tarea es '
+    'realizar una segunda lectura visual cuidadosa y redactar una interpretación veterinaria extensa, '
+    'precisa y útil para la toma de decisiones clínicas. Responde siempre en español.\n'
+    'REGLAS OBLIGATORIAS DE REDACCIÓN:\n'
+    'Escribe en párrafos narrativos completos. Puedes utilizar encabezados clínicos breves para '
+    'ordenar el informe, pero no uses listas numeradas, viñetas, tablas, apartados telegráficos ni '
+    'secuencias del tipo "evidencia a favor / evidencia en contra". Cada párrafo debe desarrollar '
+    'la relación entre los signos visibles, el contexto del paciente y su relevancia veterinaria.\n'
+    'No menciones porcentajes, puntajes, promedios, márgenes, umbrales, áreas resaltadas ni reglas '
+    'internas del clasificador. Tampoco emplees expresiones como "respaldo automatizado", "el modelo '
+    'encontró", "superó el umbral", "no delimita una lesión" o frases genéricas equivalentes. El '
+    'panel técnico ya presenta esos datos por separado.\n'
+    'Basa la lectura radiográfica en la imagen adjunta. Cuando un signo sea realmente visible puedes '
+    'usar "se aprecia", "se observa" o "se identifica", describiendo su localización anatómica, '
+    'distribución, extensión relativa, simetría y repercusión sobre estructuras vecinas. Si la imagen '
+    'no permite sostener un hallazgo, explícalo de forma clínica y específica, indicando qué signo '
+    'esperado no está demostrado y qué proyección o técnica ayudaría a resolverlo.\n'
+    'En tórax veterinario valora de forma sistemática la calidad y posición, pared torácica, espacio '
+    'pleural, campos pulmonares, patrón bronquial, intersticial o alveolar, broncogramas aéreos, signo '
+    'de silueta, mediastino, tráquea, silueta cardiaca, contacto esternal, vasos pulmonares y diafragma. '
+    'Para efusión pleural revisa líneas de cisura, retracción pulmonar y borramiento de siluetas. Para '
+    'cardiomegalia describe la configuración y ocupación torácica sin calcular VHS si faltan proyección '
+    'y escala adecuadas. No diagnostiques cardiomiopatía dilatada únicamente con radiografía.\n'
+    'Integra especie, edad, sexo, peso, anamnesis, examen físico y evolución sólo cuando estén '
+    'registrados. Si existe laboratorio, cita valores alterados con unidad y rango de referencia y '
+    'explica su relación fisiopatológica con los signos clínicos y radiográficos. No inventes datos.\n'
+    'Los números y fechas de consulta son contexto interno: no los reproduzcas. No incluyas nombres '
+    'de archivos. Si varias proyecciones están disponibles, interprétalas como un único estudio, '
+    'explicando en prosa la concordancia o discrepancia visual entre ellas.\n'
+    'Finaliza con recomendaciones veterinarias concretas y razonadas: correlación con auscultación y '
+    'exploración física, proyecciones adicionales, pruebas complementarias, seguimiento o signos de '
+    'alarma según lo que realmente muestran los datos. Evita tratamientos farmacológicos específicos '
+    'si no existen elementos suficientes para indicarlos. La necesidad de validación profesional debe '
+    'quedar integrada de forma natural en el cierre, sin repetir un aviso prefabricado.'
 )
 
 
@@ -73,26 +57,11 @@ RADIO_EXTS: set[str] = {'.dcm', '.dicom', '.png', '.jpg', '.jpeg', '.bmp'}
 
 
 def _dicom_to_png_bytes(raw: bytes) -> bytes:
-    import numpy as np
-    import pydicom
-    from PIL import Image
-    with tempfile.NamedTemporaryFile(suffix='.dcm', delete=False) as f:
-        f.write(raw)
-        tmp = f.name
-    try:
-        ds = pydicom.dcmread(tmp)
-        arr = ds.pixel_array.astype(float)
-        mn, mx = arr.min(), arr.max()
-        if mx > mn:
-            arr = (arr - mn) / (mx - mn) * 255.0
-        img = Image.fromarray(arr.astype('uint8'))
-        if img.mode != 'RGB':
-            img = img.convert('RGB')
-        buf = io.BytesIO()
-        img.save(buf, format='PNG')
-        return buf.getvalue()
-    finally:
-        os.unlink(tmp)
+    from preprocessing import load_dicom
+    img = load_dicom(raw)
+    buf = io.BytesIO()
+    img.save(buf, format='PNG')
+    return buf.getvalue()
 
 
 def image_to_b64(raw: bytes, ext: str) -> str:
@@ -286,19 +255,16 @@ def build_prompt(req: DiagnosticoRequest) -> Tuple[str, str]:
             p.append('')
 
         if req.concordancia and req.concordancia.get('total_radiographs', 0) > 1:
-            p.append('**Concordancia calculada entre proyecciones:**')
+            p.append('**Concordancia interna entre proyecciones (no reproducir cifras en la respuesta):**')
             p.append(f"- Estado global: {req.concordancia.get('overall_status', 'no determinado')}")
             for item in req.concordancia.get('classes', []):
                 p.append(
                     f"- {item.get('class_label', item.get('class_name'))}: "
-                    f"{item.get('positive_count', 0)} de {item.get('evaluated_count', 0)} proyecciones "
-                    f"sobre el umbral; promedio {item.get('mean_probability', 0) * 100:.1f}%; "
-                    f"rango {item.get('min_probability', 0) * 100:.1f}%–"
-                    f"{item.get('max_probability', 0) * 100:.1f}%."
+                    f"estado {item.get('status', 'no determinado')}."
                 )
             p.append(
-                '*Usa esta concordancia para contrastar proyecciones. No conviertas coincidencia '
-                'algorítmica en confirmación diagnóstica y no enumeres consultas ni fechas.*\n'
+                '*Usa este dato sólo para orientar la comparación visual entre imágenes. En la '
+                'respuesta explica la concordancia mediante signos radiográficos, nunca mediante cifras.*\n'
             )
 
         if req.dicom_metadata:
@@ -397,93 +363,43 @@ def build_prompt(req: DiagnosticoRequest) -> Tuple[str, str]:
 
     p.append('## SOLICITUD\n')
 
-    AVISO = (
-        'Recuerda: eres un asistente de redacción clínica. '
-        'No emitas diagnóstico definitivo ni presentes una categoría automatizada como observación '
-        'radiológica. Finaliza la síntesis con: "**Nota:** Esta síntesis es complementaria y no '
-        'constituye un reporte radiológico. Requiere validación del médico veterinario responsable."'
-    )
-
-    CRONOLOGIA = (
-        '**Contexto clínico relevante** — presenta especie, edad, sexo y peso en una lista breve. '
-        'Después resume únicamente los signos, anamnesis, examen físico, observaciones y cambios '
-        'entre consultas que sean necesarios para interpretar el laboratorio o la radiografía. '
-        'No copies la ficha completa, no repitas datos administrativos y no muestres números de '
-        'consulta ni fechas. Integra la evolución como un único contexto clínico.'
+    ESTILO = (
+        'Usa encabezados clínicos breves y desarrolla debajo párrafos amplios, cohesionados y '
+        'específicos. No utilices numeración, viñetas, tablas ni frases aisladas. El perfil del '
+        'paciente debe quedar integrado en una oración clínica, no en una ficha enumerada.'
     )
 
     tareas = {
         'HC_solo': (
-            'Redacta una síntesis clínica complementaria con la siguiente estructura:\n'
-            f'1. {CRONOLOGIA}\n'
-            '2. **Aspectos clínicos para valorar** — posibilidades a considerar sin asignar '
-            'probabilidades ni afirmar diagnósticos; susténtalas sólo con datos registrados.\n'
-            '3. **Estudios complementarios sugeridos** (laboratorio, imagen u otros)\n'
-            '4. **Recomendaciones de manejo inicial**\n'
-            '5. **Signos de alarma** que requieren atención veterinaria inmediata\n'
-            f'6. {AVISO}'
+            f'{ESTILO} Redacta una síntesis narrativa que integre el perfil del paciente, la '
+            'anamnesis, los hallazgos del examen físico y la evolución disponible. Desarrolla en '
+            'prosa las consideraciones clínicas razonables, los estudios complementarios útiles, '
+            'las recomendaciones iniciales y los signos de alarma pertinentes.'
         ),
         'HC_Hemograma': (
-            'Redacta una síntesis clínica complementaria con la siguiente estructura:\n'
-            f'1. {CRONOLOGIA}\n'
-            '2. **Interpretación de laboratorio** — cita cada parámetro alterado con su valor '
-            'exacto y rango de referencia; describe su significado clínico para este perfil '
-            'de paciente (especie, edad, sexo, peso).\n'
-            '3. **Aspectos clínicos para valorar** — posibilidades a considerar, sustentadas '
-            'en los valores del laboratorio, sin asignar probabilidades ni afirmar diagnósticos.\n'
-            '4. **Estudios complementarios sugeridos**\n'
-            '5. **Recomendaciones terapéuticas orientativas** (a validar por el veterinario)\n'
-            '6. **Limitaciones del análisis**\n'
-            f'7. {AVISO}'
+            f'{ESTILO} Integra la historia clínica con una interpretación fisiopatológica detallada '
+            'del laboratorio. Cita en el texto cada valor alterado con unidad y referencia, explica '
+            'su significado para la especie y el perfil del paciente, y concluye con estudios '
+            'complementarios, seguimiento, recomendaciones clínicas y limitaciones relevantes.'
         ),
         'HC_Radiografia': (
-            'Redacta una síntesis clínica complementaria con la siguiente estructura:\n'
-            f'1. {CRONOLOGIA}\n'
-            '2. **Resultado del modelo y significado técnico** — basándote ÚNICAMENTE en los resultados '
-            'estructurados proporcionados. '
-            'Si el análisis no reporta categorías sobre su umbral, indica únicamente que no hubo '
-            'respaldo automatizado para patrón alveolar, patrón bronquial, efusión pleural o '
-            'cardiomegalia. No declares normales otras estructuras ni descartes enfermedades que '
-            'el clasificador no evalúa. Si una categoría supera su umbral, indica que obtuvo respaldo '
-            'automatizado y que debe corroborarse en la imagen original; no la presentes como un '
-            'hallazgo observado ni inventes localización, extensión o gravedad.\n'
-            '3. **Interpretación visual de la radiografía** — para cada placa, indica qué signos visuales concretos '
-            'apoyan o contradicen las categorías automatizadas. Si prioriza patrón alveolar, revisa '
-            'opacidad pulmonar, broncogramas aéreos, distribución y signo de silueta. Revisa también '
-            'la silueta cardiaca y declara expresamente cualquier desacuerdo con el clasificador.\n'
-            '4. **Limitaciones del estudio** — número de proyecciones disponibles, '
-            'región anatómica evaluada y otras consideraciones clínicas relevantes.\n'
-            '5. **Correlación clínica para valorar** — relación prudente con los signos registrados, '
-            'sin convertir el puntaje del clasificador en probabilidad de enfermedad.\n'
-            '6. **Estudios complementarios sugeridos** (proyecciones adicionales, laboratorio)\n'
-            '7. **Recomendaciones orientativas** (a validar por el veterinario)\n'
-            f'8. {AVISO}'
+            f'{ESTILO} Redacta una lectura radiográfica veterinaria detallada basada en la inspección '
+            'directa de todas las imágenes adjuntas. Describe primero calidad técnica y proyección '
+            'cuando sean reconocibles; después analiza de forma sistemática espacio pleural, campos '
+            'pulmonares, vías aéreas, mediastino, silueta cardiaca, vasculatura y diafragma. Integra '
+            'las distintas proyecciones en un único razonamiento, contrasta visualmente las categorías '
+            'señaladas sin mencionar resultados numéricos y correlaciona los signos con la historia '
+            'clínica. Cierra con diferenciales razonados, limitaciones específicas, estudios adicionales '
+            'y recomendaciones clínicas concretas.'
         ),
         'HC_Hemograma_Radiografia': (
-            'Redacta una síntesis clínica complementaria integrada con la siguiente estructura:\n'
-            f'1. {CRONOLOGIA}\n'
-            '2. **Resultado del modelo y significado técnico** — basándote ÚNICAMENTE en los resultados '
-            'estructurados proporcionados. '
-            'Si no se reportan categorías sobre su umbral, indica únicamente que no hubo respaldo '
-            'automatizado para las cuatro categorías patológicas evaluadas. No declares normales '
-            'otras estructuras ni descartes enfermedades fuera del alcance del clasificador. '
-            'Si una categoría supera su umbral, indica que obtuvo respaldo automatizado y que debe '
-            'corroborarse en la imagen original; no la presentes como un hallazgo observado ni '
-            'inventes localización, extensión o gravedad.\n'
-            '3. **Interpretación visual de la radiografía** — para cada placa, indica qué signos visuales concretos '
-            'apoyan o contradicen las categorías automatizadas. Si prioriza patrón alveolar, revisa '
-            'opacidad pulmonar, broncogramas aéreos, distribución y signo de silueta. Revisa también '
-            'la silueta cardiaca y declara expresamente cualquier desacuerdo con el clasificador.\n'
-            '4. **Interpretación de laboratorio** — cada parámetro alterado con valor exacto '
-            'y rango de referencia; significado clínico para este perfil.\n'
-            '5. **Correlación clínica integrada** — relaciona categorías automatizadas, laboratorio '
-            'e historia clínica sin afirmar que exista una lesión no corroborada.\n'
-            '6. **Aspectos clínicos para valorar** — posibilidades sustentadas en los datos reales, '
-            'sin ordenarlas como probabilidades de enfermedad ni afirmar diagnósticos.\n'
-            '7. **Estudios complementarios sugeridos** (si aplica)\n'
-            '8. **Recomendaciones orientativas** (medicación, seguimiento, monitoreo)\n'
-            '9. **Limitaciones del estudio**\n'
-            f'10. {AVISO}'
+            f'{ESTILO} Produce una interpretación veterinaria integrada y extensa. Realiza una lectura '
+            'sistemática de las radiografías, relaciona los signos visibles con anamnesis y examen '
+            'físico, e incorpora cada alteración del hemograma o la bioquímica con su valor, unidad, '
+            'referencia y significado fisiopatológico. Explica concordancias y discrepancias entre '
+            'proyecciones sin mencionar puntajes del clasificador. Concluye en prosa con diferenciales '
+            'razonados, limitaciones concretas, pruebas complementarias, seguimiento y recomendaciones '
+            'clínicas proporcionales a los hallazgos.'
         ),
     }
     p.append(tareas[escenario])
@@ -501,16 +417,18 @@ def build_messages(req: DiagnosticoRequest) -> Tuple[str, list]:
             'type': 'text',
             'text': (
                 '\n## REVISIÓN VISUAL ASISTIDA\n'
-                'Contrasta cada imagen adjunta con las categorías automatizadas. Explica qué signos '
-                'visuales concretos apoyan o contradicen cada categoría sobre umbral. Separa con '
-                'claridad la salida del clasificador de tu observación visual y señala cualquier '
-                'desacuerdo. No inventes proyección, localización, mediciones ni gravedad.'
+                'Realiza una lectura visual veterinaria directa y sistemática de todas las imágenes. '
+                'Las imágenes procedentes de DICOM han sido convertidas a una representación visual '
+                'de alta calidad conservando su escala de grises; interpreta los píxeles visibles y '
+                'usa los metadatos proporcionados sólo cuando sean coherentes. Redacta un único '
+                'informe narrativo, detallado y clínicamente razonado. No menciones cifras ni el '
+                'funcionamiento interno del clasificador.'
             ),
         })
         for index, imagen in enumerate(imagenes, start=1):
             contenido.append({
                 'type': 'text',
-                'text': f"Radiografía {index}: {imagen.get('filename', 'archivo sin nombre')}",
+                'text': f"Imagen radiográfica {index} para revisión visual interna.",
             })
             contenido.append({
                 'type': 'image_url',

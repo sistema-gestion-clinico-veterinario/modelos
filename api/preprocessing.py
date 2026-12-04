@@ -24,7 +24,17 @@ def is_dicom(data: bytes, filename: str) -> bool:
 
 def load_dicom(data: bytes) -> Image.Image:
     dcm = pydicom.dcmread(BytesIO(data), force=True)
-    arr = dcm.pixel_array.astype(np.float32)
+    pixels = dcm.pixel_array
+    if pixels.ndim > 2:
+        pixels = pixels[0]
+    try:
+        from pydicom.pixel_data_handlers.util import apply_modality_lut, apply_voi_lut
+        pixels = apply_modality_lut(pixels, dcm)
+        if hasattr(dcm, 'WindowCenter') and hasattr(dcm, 'WindowWidth'):
+            pixels = apply_voi_lut(pixels, dcm)
+    except (ImportError, ValueError, TypeError):
+        pass
+    arr = np.asarray(pixels, dtype=np.float32)
     if (
         hasattr(dcm, 'PhotometricInterpretation')
         and dcm.PhotometricInterpretation == 'MONOCHROME1'
